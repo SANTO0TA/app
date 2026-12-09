@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#1877F2"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="6dp">
+
+            <Button
+                android:id="@+id/btnHome"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:backgroundTint="#FFFFFF"
+                android:text="الرئيسية"
+                android:textColor="#1877F2"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnBack"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#FFFFFF"
+                android:text="رجوع"
+                android:textColor="#1877F2"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnReload"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#FFFFFF"
+                android:text="تحديث"
+                android:textColor="#1877F2"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnCopyCookies"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#FFFFFF"
+                android:text="نسخ الكوكيز"
+                android:textColor="#1877F2"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnInspect"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#E8F0FE"
+                android:text="فحص القيم"
+                android:textColor="#174EA6"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnDesktop"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#FFFFFF"
+                android:text="ديسكتوب"
+                android:textColor="#1877F2"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnReset"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#D93025"
+                android:text="مسح وبصمة جديدة"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <WebView
+        android:id="@+id/webView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+</LinearLayout>

@@ -1,0 +1,17 @@
+<!doctype html><html dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:sans-serif;padding:12px;background:#111;color:#eee}h3{color:#6ab0ff}table{width:100%;border-collapse:collapse}td{border-bottom:1px solid #333;padding:6px;word-break:break-all;font-size:13px}td:first-child{color:#aaa;width:35%}</style></head>
+<body><h3>فحص بصمة المتصفح</h3><table id="t"></table>
+<script>
+function row(k,v){var r=document.getElementById('t').insertRow();r.insertCell().textContent=k;r.insertCell().textContent=v;}
+var n=navigator;
+row('User-Agent',n.userAgent);row('Platform',n.platform);row('Language',n.language+' | '+(n.languages||[]).join(','));
+row('Timezone',Intl.DateTimeFormat().resolvedOptions().timeZone+' (offset '+new Date().getTimezoneOffset()+')');
+row('Screen',screen.width+'x'+screen.height+' @'+window.devicePixelRatio+'x, depth '+screen.colorDepth);
+row('Viewport',innerWidth+'x'+innerHeight);row('CPU cores',n.hardwareConcurrency);row('Memory',n.deviceMemory||'n/a');
+row('Touch points',n.maxTouchPoints);row('Cookies enabled',n.cookieEnabled);row('Do Not Track',n.doNotTrack);
+row('WebDriver flag',n.webdriver);
+try{var c=document.createElement('canvas'),g=c.getContext('webgl'),e=g.getExtension('WEBGL_debug_renderer_info');
+row('WebGL vendor',g.getParameter(e.UNMASKED_VENDOR_WEBGL));row('WebGL renderer',g.getParameter(e.UNMASKED_RENDERER_WEBGL));}catch(x){row('WebGL','unavailable')}
+try{localStorage.setItem('t','1');row('localStorage','works');localStorage.removeItem('t')}catch(x){row('localStorage','blocked')}
+row('IndexedDB',!!window.indexedDB);row('Cookies stored',document.cookie||'(none visible)');
+</script></body></html>
