@@ -42,7 +42,7 @@ class MainActivity : AppCompatActivity() {
     private var desktopMode: Boolean = false
 
     private val prefs by lazy { getSharedPreferences("proxy_browser_prefs", Context.MODE_PRIVATE) }
-    private val mainExecutor by lazy { ContextCompat.getMainExecutor(this) }
+    private val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
 
     private val ipCheckUrl = "https://api.ipify.org"
 
@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
             .addProxyRule(proxyUrl, ProxyConfig.MATCH_ALL_SCHEMES)
             .build()
 
-        ProxyController.getInstance().setProxyOverride(config, mainExecutor) {
+        ProxyController.getInstance().setProxyOverride(config, uiExecutor) {
             proxyBtn.text = label
             Toast.makeText(this, "تم تفعيل البروكسي", Toast.LENGTH_SHORT).show()
             onDone()
@@ -268,7 +268,7 @@ class MainActivity : AppCompatActivity() {
         val oldProxy = localProxy
         prefs.edit().remove("proxy").apply()
         if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            ProxyController.getInstance().clearProxyOverride(mainExecutor) {
+            ProxyController.getInstance().clearProxyOverride(uiExecutor) {
                 localProxy = null
                 oldProxy?.stop()
                 proxyBtn.text = "بروكسي: OFF"
