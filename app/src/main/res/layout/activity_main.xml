@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_dark">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- Top 6 Action Icons Bar -->
+        <LinearLayout
+            android:id="@+id/topIconsBar"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@color/surface_dark"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageButton
+                android:id="@+id/btnTopSessions"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Sessions"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_square_session" />
+
+            <ImageButton
+                android:id="@+id/btnTopFacebook"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Facebook"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_facebook"
+                app:tint="@color/accent_blue" />
+
+            <ImageButton
+                android:id="@+id/btnTopAccount"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Capture Account to Vault"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_account_vault" />
+
+            <ImageButton
+                android:id="@+id/btnTopShield"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Proxy Settings"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_shield_proxy" />
+
+            <ImageButton
+                android:id="@+id/btnTopCookies"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Cookies"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_cookie" />
+
+            <ImageButton
+                android:id="@+id/btnTopTrash"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Clear Session / Trash"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_trash" />
+        </LinearLayout>
+
+        <!-- SEVEN | FAST ACCOUNT Action Strip -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:background="@color/surface_dark"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp"
+            android:paddingBottom="4dp">
+
+            <LinearLayout
+                android:id="@+id/btnSevenFast"
+                android:layout_width="0dp"
+                android:layout_height="32dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_seven_btn"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="Fast Account"
+                    android:src="@drawable/ic_bolt" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.06"
+                    android:text="@string/seven_fast_label"
+                    android:textColor="@color/white"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btnOpenVault"
+                android:layout_width="38dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Open Vault"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_vault" />
+
+            <ImageButton
+                android:id="@+id/btnToggleDesktop"
+                android:layout_width="38dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Desktop Mode"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_desktop" />
+        </LinearLayout>
+
+        <!-- Compact Navigation + Address Bar -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:background="@color/surface_dark"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp"
+            android:paddingBottom="4dp">
+
+            <ImageButton
+                android:id="@+id/btnNavBack"
+                android:layout_width="32dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Back"
+                android:padding="5dp"
+                android:src="@drawable/ic_back" />
+
+            <ImageButton
+                android:id="@+id/btnNavForward"
+                android:layout_width="32dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Forward"
+                android:padding="5dp"
+                android:src="@drawable/ic_forward" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginHorizontal="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_address_bar"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp">
+
+                <View
+                    android:id="@+id/proxyStatusDot"
+                    android:layout_width="9dp"
+                    android:layout_height="9dp"
+                    android:layout_marginEnd="7dp"
+                    android:background="@drawable/bg_status_dot" />
+
+                <EditText
+                    android:id="@+id/etUrl"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:hint="@string/url_hint"
+                    android:imeOptions="actionGo"
+                    android:inputType="textUri"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btnNavRefresh"
+                android:layout_width="32dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Refresh"
+                android:padding="5dp"
+                android:src="@drawable/ic_refresh" />
+        </LinearLayout>
+
+        <!-- Slim Status Bar (Session & Proxy Indicator) -->
+        <LinearLayout
+            android:id="@+id/statusStrip"
+            android:layout_width="match_parent"
+            android:layout_height="22dp"
+            android:background="#0B1220"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp">
+
+            <TextView
+                android:id="@+id/tvSessionBadge"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="الجلسة: الأساسية"
+                android:textColor="@color/accent_cyan"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/tvProxyBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="اتصال مباشر"
+                android:textColor="@color/text_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/progressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:max="100"
+            android:progressDrawable="@android:drawable/progress_horizontal"
+            android:progressTint="@color/accent_blue"
+            android:visibility="gone" />
+
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+    </LinearLayout>
+
+    <!-- Draggable Floating Facebook Icon -->
+    <FrameLayout
+        android:id="@+id/fabFacebook"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="24dp"
+        android:background="@drawable/bg_fab_fb"
+        android:elevation="8dp">
+
+        <ImageView
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_gravity="center"
+            android:contentDescription="Facebook Home"
+            android:src="@drawable/ic_facebook" />
+    </FrameLayout>
+
+</FrameLayout>

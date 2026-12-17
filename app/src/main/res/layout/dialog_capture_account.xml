@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/surface_dark">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:id="@+id/tvCaptureTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="حفظ الحساب في الخزنة"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etSmartPaste"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="لصق سريع: uid|pass|2fa|email|cookies (اختياري)"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnParseSmart"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="@color/btn_dark"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="تحليل وتعبئة تلقائية"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_cyan"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/etAccUid"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="UID (يُستخرج تلقائياً من c_user)"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAccName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="الاسم أو التصنيف (اختياري)"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAccEmail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="البريد أو رقم الهاتف"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAccPass"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="كلمة المرور"
+            android:inputType="textVisiblePassword"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAcc2fa"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="مفتاح 2FA (Base32 أو otpauth://)"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAccCookies"
+            android:layout_width="match_parent"
+            android:layout_height="76dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_address_bar"
+            android:gravity="top"
+            android:hint="الكوكيز (Cookies)"
+            android:inputType="textMultiLine"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/etAccNote"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_address_bar"
+            android:hint="ملاحظات إضافية"
+            android:padding="9dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_muted"
+            android:textSize="12sp" />
+
+        <Spinner
+            android:id="@+id/spAccStatus"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_address_bar" />
+
+    </LinearLayout>
+</ScrollView>

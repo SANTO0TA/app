@@ -1,14 +1,12 @@
-name: Build APK
+name: Build ProxyBrowser APK
 
 on:
   push:
     branches:
       - main
       - master
+  pull_request:
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   build:
@@ -24,20 +22,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Ensure Android SDK 34
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK 34 & Build Tools 34.0.0
         run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          fi
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          set -o pipefail
-          if [ ! -d "$SDK_ROOT/platforms/android-34" ] || [ ! -d "$SDK_ROOT/build-tools/34.0.0" ]; then
-            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
-          fi
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -45,21 +36,12 @@ jobs:
           gradle-version: "8.7"
 
       - name: Build Debug APK
-        run: gradle --no-daemon assembleDebug
+        run: gradle assembleDebug --stacktrace --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: proxy-browser-debug-apk
+          name: ProxyBrowser-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
-      - name: Publish Release APK
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk \
-            --title "ProxyBrowser Build #${{ github.run_number }}" \
-            --notes "Debug APK built from ${{ github.sha }}"
+          retention-days: 30

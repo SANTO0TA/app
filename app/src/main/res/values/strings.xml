@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Proxy Browser</string>
+    <string name="app_name">ProxyBrowser</string>
+    <string name="vault_title">الخزنة (Vault)</string>
+    <string name="seven_fast_label">SEVEN  |  FAST ACCOUNT</string>
+    <string name="default_fb_url">https://m.facebook.com/</string>
+    <string name="fares_credit">أفكار الحفظ التلقائي والتقاط بيانات الدخول وتعدد قوالب التنسيق مستوحاة بتقدير من فارس</string>
+    <string name="url_hint">ابحث أو اكتب رابط...</string>
+    <string name="proxy_hint">ip:port:user:pass أو http://user:pass@ip:port</string>
+    <string name="search_vault_hint">ابحث بالـ UID أو الإيميل أو الاسم أو الملاحظة...</string>
 </resources>

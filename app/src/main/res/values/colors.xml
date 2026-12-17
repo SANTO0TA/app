@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0D1117</color>
+    <color name="surface_dark">#161B22</color>
+    <color name="card_dark">#1C232D</color>
+    <color name="card_border">#30363D</color>
+    <color name="btn_dark">#21262D</color>
+    <color name="btn_pressed">#2F363F</color>
+
+    <color name="accent_blue">#1877F2</color>
+    <color name="accent_blue_dark">#1158B5</color>
+    <color name="accent_cyan">#38BDF8</color>
+    <color name="accent_green">#2EA043</color>
+    <color name="accent_amber">#D29922</color>
+    <color name="accent_red">#F85149</color>
+    <color name="accent_purple">#8B5CF6</color>
+
+    <color name="text_primary">#E6EDF3</color>
+    <color name="text_secondary">#8B949E</color>
+    <color name="text_muted">#6E7681</color>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+</resources>
