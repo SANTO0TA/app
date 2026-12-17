@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.ProxyBrowser" parent="Theme.AppCompat.Light.NoActionBar" />
+    <style name="Theme.ProxyBrowser" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:statusBarColor">#1877F2</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+    </style>
 </resources>

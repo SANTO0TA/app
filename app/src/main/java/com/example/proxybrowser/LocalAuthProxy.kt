@@ -39,15 +39,15 @@ class LocalAuthProxy(
             while (running.get()) {
                 val client = try {
                     ss.accept()
-                } catch (_: Exception) {
+                } catch (ignored: Exception) {
                     break
                 }
                 try {
                     executor.execute { handleClient(client) }
-                } catch (_: RejectedExecutionException) {
+                } catch (ignored: RejectedExecutionException) {
                     try {
                         client.close()
-                    } catch (_: Exception) {
+                    } catch (ignoredClose: Exception) {
                     }
                     break
                 }
@@ -60,7 +60,7 @@ class LocalAuthProxy(
         running.set(false)
         try {
             serverSocket?.close()
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
         serverSocket = null
         executor.shutdownNow()
@@ -103,43 +103,43 @@ class LocalAuthProxy(
                 append("\r\n")
             }
 
-            upstream = Socket().apply {
+            val sock = Socket().apply {
                 connect(InetSocketAddress(upstreamHost, upstreamPort), 10_000)
                 tcpNoDelay = true
             }
-            val upstreamIn = upstream.getInputStream()
-            val upstreamOut = upstream.getOutputStream()
+            upstream = sock
+            val upstreamIn = sock.getInputStream()
+            val upstreamOut = sock.getOutputStream()
 
             upstreamOut.write(rebuilt.toString().toByteArray(Charsets.ISO_8859_1))
             upstreamOut.flush()
 
-            val target = upstream
             try {
                 executor.execute {
                     try {
                         pipe(clientIn, upstreamOut)
-                    } catch (_: Exception) {
+                    } catch (ignored: Exception) {
                     } finally {
                         try {
-                            target.shutdownOutput()
-                        } catch (_: Exception) {
+                            sock.shutdownOutput()
+                        } catch (ignoredClose: Exception) {
                         }
                     }
                 }
-            } catch (_: RejectedExecutionException) {
+            } catch (ignored: RejectedExecutionException) {
                 return
             }
 
             pipe(upstreamIn, clientOut)
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         } finally {
             try {
                 upstream?.close()
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
             try {
                 client.close()
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
         }
     }
