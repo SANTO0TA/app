@@ -180,7 +180,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url, favicon)
+                super.onPageFinished(view, url)
                 progressBar.visibility = View.GONE
                 if (!url.isNullOrBlank()) etUrl.setText(url)
                 try {
