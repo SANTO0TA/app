@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Fetch public HTTP proxies, verify HTTPS CONNECT + real exit country,
-and write proxies_by_country.json in the format expected by ProxyBrowser.
+"""Fetch public HTTP proxies using maximum global feeds + per-country sweeps,
+verify HTTPS CONNECT + real exit country, keep sticky history for rare
+countries, and write proxies_by_country.json for ProxyBrowser.
 """
 
 from __future__ import annotations
@@ -21,36 +22,72 @@ import urllib.request
 from typing import Dict, List, Optional, Tuple
 
 OUTPUT_PATH = "proxies_by_country.json"
-MAX_CANDIDATES = 1600
-MAX_PER_COUNTRY = 25
-MAX_WORKERS = 80
-SOCKET_TIMEOUT = 5.5
-CONNECT_BUDGET = 9.0
+MAX_CANDIDATES = 14000
+MAX_PER_COUNTRY = 35
+MAX_WORKERS = 180
+SOCKET_TIMEOUT = 4.5
+CONNECT_BUDGET = 7.5
 FETCH_TIMEOUT = 15
+
+# ISO 3166-1 alpha-2 country codes for targeted per-country ProxyScrape sweeps.
+WORLD_COUNTRY_CODES: List[str] = [
+    "DE", "US", "GB", "FR", "NL", "IT", "ES", "CA", "BR", "TR",
+    "EG", "SA", "AE", "QA", "KW", "OM", "BH", "JO", "LB", "IQ",
+    "MA", "DZ", "TN", "LY", "SD", "PS", "YE", "SY", "IN", "PK",
+    "BD", "ID", "PH", "VN", "TH", "MY", "SG", "JP", "KR", "CN",
+    "TW", "HK", "RU", "UA", "PL", "CZ", "RO", "BG", "HU", "SK",
+    "AT", "CH", "BE", "SE", "NO", "FI", "DK", "IE", "PT", "GR",
+    "HR", "RS", "SI", "BA", "AL", "MK", "MD", "BY", "LT", "LV",
+    "EE", "GE", "AM", "AZ", "KZ", "UZ", "KG", "TJ", "MN", "NP",
+    "LK", "KH", "LA", "MM", "AU", "NZ", "ZA", "NG", "KE", "GH",
+    "TZ", "UG", "ET", "CM", "SN", "CI", "AO", "MZ", "ZM", "ZW",
+    "MX", "AR", "CL", "CO", "PE", "VE", "EC", "BO", "PY", "UY",
+    "CR", "PA", "GT", "HN", "SV", "NI", "DO", "PR", "CU", "JM",
+    "IS", "LU", "MT", "CY", "IL", "IR", "AF", "MU", "SC", "MV",
+]
 
 # Public plain-text HTTP/HTTPS proxy feeds (failures are skipped gracefully).
 PROXY_FEEDS: List[Tuple[str, bool]] = [
-    # (url, is_de_priority)
-    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=7000&country=DE&ssl=yes&anonymity=all", True),
-    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=7000&country=all&ssl=yes&anonymity=all", False),
+    # (url, is_priority)
+    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=10000&country=DE&ssl=yes&anonymity=all", True),
+    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=10000&country=all&ssl=yes&anonymity=all", False),
+    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=10000&country=all&ssl=all&anonymity=all", False),
     ("https://raw.githubusercontent.com/TheSpeedX/SOCKS-List/master/http.txt", False),
     ("https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt", False),
+    ("https://raw.githubusercontent.com/monosans/proxy-list/main/proxies_anonymous/http.txt", False),
     ("https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt", False),
     ("https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/http.txt", False),
+    ("https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/https.txt", False),
     ("https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt", False),
     ("https://raw.githubusercontent.com/clarketm/proxy-list/master/proxy-list-raw.txt", False),
+    ("https://raw.githubusercontent.com/ShiftyTR/Proxy-List/master/http.txt", False),
+    ("https://raw.githubusercontent.com/ShiftyTR/Proxy-List/master/https.txt", False),
+    ("https://raw.githubusercontent.com/mmpx12/proxy-list/master/http.txt", False),
+    ("https://raw.githubusercontent.com/mmpx12/proxy-list/master/https.txt", False),
+    ("https://raw.githubusercontent.com/MuRongPIG/Proxy-Master/main/http.txt", False),
+    ("https://raw.githubusercontent.com/Zaeem20/FREE_PROXIES_LIST/master/http.txt", False),
+    ("https://raw.githubusercontent.com/Zaeem20/FREE_PROXIES_LIST/master/https.txt", False),
+    ("https://raw.githubusercontent.com/prxchk/proxy-list/main/http.txt", False),
+    ("https://raw.githubusercontent.com/officialputuid/KangProxy/KangProxy/http/http.txt", False),
+    ("https://raw.githubusercontent.com/officialputuid/KangProxy/KangProxy/https/https.txt", False),
+    ("https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/proxies.txt", False),
+    ("https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt", False),
+    ("https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/https.txt", False),
+    ("https://raw.githubusercontent.com/Tsprnay/Proxy-lists/master/proxies/http.txt", False),
+    ("https://raw.githubusercontent.com/Tsprnay/Proxy-lists/master/proxies/https.txt", False),
+    ("https://raw.githubusercontent.com/elliottophellia/yakumo/master/results/http/global/http_checked.txt", False),
+    ("https://openproxylist.xyz/http.txt", False),
 ]
 
 # HTTPS JSON endpoints returning exit IP + ISO 2-letter country code.
 CHECK_ENDPOINTS: List[Tuple[str, str, str, str]] = [
-    # (host, path, country_key, ip_key)
     ("api.country.is", "/", "country", "ip"),
     ("ipinfo.io", "/json", "country", "ip"),
     ("ipwho.is", "/", "country_code", "ip"),
 ]
 
 PROXY_RE = re.compile(r"(?:https?://)?(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})\b")
-USER_AGENT = "Mozilla/5.0 (compatible; ProxyUpdater/1.0)"
+USER_AGENT = "Mozilla/5.0 (compatible; ProxyUpdater/3.0)"
 SSL_CTX = ssl.create_default_context()
 
 
@@ -91,7 +128,7 @@ def fetch_text(url: str, timeout: int = FETCH_TIMEOUT) -> str:
         headers={"User-Agent": USER_AGENT, "Accept": "text/plain, application/json"},
     )
     with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
-        raw = resp.read(5 * 1024 * 1024)
+        raw = resp.read(8 * 1024 * 1024)
     return raw.decode("utf-8", errors="ignore")
 
 
@@ -272,7 +309,6 @@ def verify_proxy(
         if not exit_ip:
             return None
         if runner_ip and exit_ip == runner_ip:
-            # Transparent proxy leaking the runner IP; skip.
             return None
 
         latency_ms = int((time.monotonic() - start) * 1000)
@@ -288,14 +324,43 @@ def verify_proxy(
                     pass
 
 
+def fetch_country_sweep() -> List[Tuple[str, int]]:
+    """Query ProxyScrape explicitly for each ISO country code (capped per country
+    so rare countries get priority slots without crowding out others).
+    """
+    collected: List[Tuple[str, int]] = []
+    seen = set()
+
+    def _one_cc(cc: str) -> List[Tuple[str, int]]:
+        url = (
+            "https://api.proxyscrape.com/v2/"
+            f"?request=displayproxies&protocol=http&timeout=10000&country={cc}&ssl=all&anonymity=all"
+        )
+        try:
+            body = fetch_text(url, timeout=10)
+            return extract_proxies(body)[:40]
+        except Exception:
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+        for cc, items in zip(WORLD_COUNTRY_CODES, pool.map(_one_cc, WORLD_COUNTRY_CODES)):
+            if not items:
+                continue
+            for p in items:
+                if p not in seen:
+                    seen.add(p)
+                    collected.append(p)
+    print(f"Per-country sweep collected {len(collected)} unique candidates across world codes.")
+    return collected
+
+
 def gather_candidates(prev_countries: Dict[str, List[str]]) -> List[Tuple[str, int]]:
     seen = set()
     priority: List[Tuple[str, int]] = []
     regular: List[Tuple[str, int]] = []
 
-    # Re-verify previously working proxies first (DE first, then others)
-    prev_de = prev_countries.get("DE", [])
-    for item in prev_de:
+    # 1. Re-verify previously working proxies first (DE first, then all other countries)
+    for item in prev_countries.get("DE", []):
         for p in extract_proxies(item):
             if p not in seen:
                 seen.add(p)
@@ -309,22 +374,35 @@ def gather_candidates(prev_countries: Dict[str, List[str]]) -> List[Tuple[str, i
                     seen.add(p)
                     priority.append(p)
 
-    # Fetch external public feeds
-    for url, is_de_priority in PROXY_FEEDS:
+    # 2. Per-country targeted sweep so rare countries get tested first
+    for p in fetch_country_sweep():
+        if p not in seen:
+            seen.add(p)
+            priority.append(p)
+
+    # 3. Fetch all global public feeds in parallel
+    def _fetch_one(item: Tuple[str, bool]) -> Tuple[bool, str, List[Tuple[str, int]]]:
+        url, is_prio = item
         try:
             body = fetch_text(url)
-            extracted = extract_proxies(body)
-            print(f"Fetched {len(extracted)} entries from {url}")
-            target = priority if is_de_priority else regular
+            return is_prio, url, extract_proxies(body)
+        except Exception as exc:
+            print(f"Feed skipped ({url}): {exc}", file=sys.stderr)
+            return is_prio, url, []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        for is_prio, url, extracted in pool.map(_fetch_one, PROXY_FEEDS):
+            if extracted:
+                print(f"Fetched {len(extracted)} entries from {url}")
+            target = priority if is_prio else regular
             for p in extracted:
                 if p not in seen:
                     seen.add(p)
                     target.append(p)
-        except Exception as exc:
-            print(f"Feed skipped ({url}): {exc}", file=sys.stderr)
 
     random.shuffle(regular)
     combined = priority + regular
+    print(f"Total unique candidates collected: {len(combined)} (capping at {MAX_CANDIDATES})")
     return combined[:MAX_CANDIDATES]
 
 
@@ -332,7 +410,7 @@ def main() -> int:
     prev_countries = load_previous_countries(OUTPUT_PATH)
     endpoint, runner_ip = select_check_endpoint()
     candidates = gather_candidates(prev_countries)
-    print(f"Testing {len(candidates)} unique HTTP proxies for HTTPS CONNECT + country...")
+    print(f"Testing {len(candidates)} unique HTTP proxies with {MAX_WORKERS} workers...")
 
     if not candidates:
         print("No candidates collected; keeping existing file if present.", file=sys.stderr)
@@ -353,7 +431,7 @@ def main() -> int:
             working += 1
             by_country.setdefault(cc, []).append((latency_ms, proxy_url))
 
-    print(f"Done: tested={tested}, working={working}, countries={len(by_country)}")
+    print(f"Done: tested={tested}, working={working}, live_countries={len(by_country)}")
 
     if working == 0:
         print("Warning: 0 working proxies found; keeping existing file untouched.", file=sys.stderr)
@@ -368,7 +446,15 @@ def main() -> int:
         ordered = sorted(dedup.items(), key=lambda kv: kv[1])[:MAX_PER_COUNTRY]
         countries_out[cc] = [url for url, _ in ordered]
 
-    # Skip writing if verified proxy sets did not change and file already exists.
+    # Sticky History: if a previously seen country had 0 live proxies this hour,
+    # retain up to 3 of its last known working proxies so rare countries accumulate.
+    retained_sticky = 0
+    for cc, old_list in prev_countries.items():
+        if cc not in countries_out and old_list:
+            countries_out[cc] = old_list[:3]
+            retained_sticky += 1
+    countries_out = {k: countries_out[k] for k in sorted(countries_out.keys())}
+
     if os.path.exists(OUTPUT_PATH) and prev_countries == countries_out:
         print("Proxy list unchanged; skipping file write.")
         return 0
@@ -377,6 +463,8 @@ def main() -> int:
         "updated_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
         "total_proxies": sum(len(v) for v in countries_out.values()),
         "total_countries": len(countries_out),
+        "live_countries": len(by_country),
+        "sticky_retained_countries": retained_sticky,
         "countries": countries_out,
     }
     tmp_path = f"{OUTPUT_PATH}.tmp"
@@ -384,8 +472,12 @@ def main() -> int:
         json.dump(payload, f, ensure_ascii=False, indent=2)
         f.write("\n")
     os.replace(tmp_path, OUTPUT_PATH)
-    top_preview = ", ".join(f"{k}:{len(v)}" for k, v in list(countries_out.items())[:12])
-    print(f"Wrote {OUTPUT_PATH} ({payload['total_proxies']} proxies across {payload['total_countries']} countries). Sample: {top_preview}")
+    top_preview = ", ".join(f"{k}:{len(v)}" for k, v in list(countries_out.items())[:15])
+    print(
+        f"Wrote {OUTPUT_PATH} ({payload['total_proxies']} proxies across "
+        f"{payload['total_countries']} countries; live={len(by_country)}, sticky={retained_sticky}). "
+        f"Sample: {top_preview}"
+    )
     return 0
 
 
