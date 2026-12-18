@@ -82,7 +82,7 @@ object TotpGenerator {
                 uri.getQueryParameter("period")?.toIntOrNull()?.let { p ->
                     if (p in 10..120) period = p
                 }
-                algorithm = when (uri.getQueryParameter("algorithm")?.uppercase(Locale.US)) {
+                algorithm = when (uri.getQueryParameter("algorithm")?.uppercase(Locale.US)?.replace("-", "")) {
                     "SHA256", "HMACSHA256" -> "HmacSHA256"
                     "SHA512", "HMACSHA512" -> "HmacSHA512"
                     else -> "HmacSHA1"
@@ -94,8 +94,7 @@ object TotpGenerator {
 
         val cleanSecret = secretPart
             .uppercase(Locale.US)
-            .replace(" ", "")
-            .replace("-", "")
+            .replace(Regex("[\\s\\u00A0-]+"), "")
             .trimEnd('=')
 
         if (cleanSecret.isEmpty()) return null

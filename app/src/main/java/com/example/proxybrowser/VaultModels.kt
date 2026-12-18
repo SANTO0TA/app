@@ -72,8 +72,9 @@ enum class ExportTemplate(val title: String, val pattern: String) {
     CUSTOM("قالب مخصص", "{email}:{pass}:{cookie}");
 
     fun format(account: VaultAccount, customPattern: String): String {
+        if (this == EMAIL_PASS_COOKIES) return account.toColonFormat()
         val activePattern = if (this == CUSTOM && customPattern.isNotBlank()) customPattern else pattern
-        val totpCode = if (account.twoFactorSecret.isNotBlank()) {
+        val totpCode = if (activePattern.contains("{totp}") && account.twoFactorSecret.isNotBlank()) {
             TotpGenerator.generate(account.twoFactorSecret)?.code.orEmpty()
         } else {
             ""

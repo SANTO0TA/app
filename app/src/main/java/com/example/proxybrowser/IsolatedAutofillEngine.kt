@@ -53,9 +53,10 @@ class IsolatedAutofillEngine(context: Context) {
                 '"' -> append("\\\"")
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
+                '\t' -> append("\\t")
                 '\u2028' -> append("\\u2028")
                 '\u2029' -> append("\\u2029")
-                else -> append(ch)
+                else -> if (ch.code < 0x20) append("\\u" + ch.code.toString(16).padStart(4, '0')) else append(ch)
             }
         }
     }
@@ -72,18 +73,53 @@ class IsolatedAutofillEngine(context: Context) {
 
         val js = """
             (function() {
+                const isVisible = (el) => {
+                    if (!el || el.disabled || el.readOnly) return false;
+                    const t = (el.getAttribute('type') || '').toLowerCase();
+                    if (t === 'hidden' || t === 'search' || t === 'submit' || t === 'button' || t === 'checkbox' || t === 'radio') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const pick = (selectors, excludeRe) => {
+                    for (const sel of selectors) {
+                        const els = document.querySelectorAll(sel);
+                        for (const el of els) {
+                            if (!isVisible(el)) continue;
+                            const meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                            if (excludeRe && excludeRe.test(meta)) continue;
+                            return el;
+                        }
+                    }
+                    return null;
+                };
                 const setVal = (el, val) => {
                     if (!el || !val) return false;
+                    const last = el.value;
                     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
                     if (setter && setter.set) setter.set.call(el, val); else el.value = val;
+                    if (el._valueTracker) el._valueTracker.setValue(last);
                     el.dispatchEvent(new Event('input', { bubbles: true }));
                     el.dispatchEvent(new Event('change', { bubbles: true }));
+                    el.dispatchEvent(new Event('blur', { bubbles: true }));
                     return true;
                 };
-                const emailEl = document.querySelector(
-                    'input[type="email"], input[name*="email" i], input[name*="user" i], input[name*="phone" i], input[autocomplete="username"], input[type="text"]'
-                );
-                const passEl = document.querySelector('input[type="password"], input[name*="pass" i]');
+                const emailEl = pick([
+                    'input[name="email"]',
+                    'input[id="m_login_email"]',
+                    'input[type="email"]',
+                    'input[autocomplete="username"]',
+                    'input[name*="email" i]',
+                    'input[name*="user" i]',
+                    'input[name*="phone" i]',
+                    'input[type="tel"]',
+                    'input[type="text"]'
+                ], /\b(search|query|captcha|country|zip|postal|promo|coupon)\b/);
+                const passEl = pick([
+                    'input[name="pass"]',
+                    'input[id="m_login_password"]',
+                    'input[type="password"]',
+                    'input[name*="pass" i]'
+                ], null);
                 const eOk = setVal(emailEl, '$login');
                 const pOk = setVal(passEl, '$pass');
                 return 'OK:email=' + (eOk ? 1 : 0) + ',pass=' + (pOk ? 1 : 0);
@@ -108,12 +144,43 @@ class IsolatedAutofillEngine(context: Context) {
         val safeCode = escapeJsString(cleanCode)
         val js = """
             (function() {
-                const el = document.querySelector(
-                    'input[autocomplete="one-time-code"], input[name*="code" i], input[inputmode="numeric"], input[type="tel"]'
-                );
+                const isVisible = (el) => {
+                    if (!el || el.disabled || el.readOnly) return false;
+                    const t = (el.getAttribute('type') || '').toLowerCase();
+                    if (t === 'hidden' || t === 'search' || t === 'submit' || t === 'button' || t === 'checkbox' || t === 'radio') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const excludeRe = /\b(country|zip|postal|promo|coupon|referral|search|phone_number)\b/;
+                const selectors = [
+                    'input[name="approvals_code"]',
+                    'input[id="approvals_code"]',
+                    'input[id="recovery_code_entry"]',
+                    'input[autocomplete="one-time-code"]',
+                    'input[name="code"]',
+                    'input[name*="otp" i]',
+                    'input[name*="code" i]',
+                    'input[inputmode="numeric"]',
+                    'input[type="number"]',
+                    'input[type="tel"]'
+                ];
+                let el = null;
+                for (const sel of selectors) {
+                    const els = document.querySelectorAll(sel);
+                    for (const candidate of els) {
+                        if (!isVisible(candidate)) continue;
+                        const meta = ((candidate.name || '') + ' ' + (candidate.id || '') + ' ' + (candidate.placeholder || '')).toLowerCase();
+                        if (excludeRe.test(meta)) continue;
+                        el = candidate;
+                        break;
+                    }
+                    if (el) break;
+                }
                 if (!el) return 'NO_CODE_INPUT';
+                const last = el.value;
                 const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
                 if (setter && setter.set) setter.set.call(el, '$safeCode'); else el.value = '$safeCode';
+                if (el._valueTracker) el._valueTracker.setValue(last);
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 el.focus();
@@ -140,14 +207,28 @@ class IsolatedAutofillEngine(context: Context) {
     fun detectVerificationScreen(webView: WebView, onResult: (Boolean) -> Unit) {
         val js = """
             (function() {
-                const hasOtpInput = !!document.querySelector(
-                    'input[autocomplete="one-time-code"], input[name*="code" i], input[name*="otp" i]'
+                const excludeRe = /\b(country|zip|postal|promo|coupon|referral|search)\b/;
+                const otpCandidates = document.querySelectorAll(
+                    'input[name="approvals_code"], input[id="approvals_code"], input[id="recovery_code_entry"], input[autocomplete="one-time-code"], input[name*="code" i], input[name*="otp" i]'
                 );
+                let hasOtpInput = false;
+                for (const el of otpCandidates) {
+                    if (el.disabled || el.readOnly) continue;
+                    const t = (el.getAttribute('type') || '').toLowerCase();
+                    if (t === 'hidden') continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    const meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                    if (excludeRe.test(meta)) continue;
+                    hasOtpInput = true;
+                    break;
+                }
                 const text = (document.body && document.body.innerText || '').toLowerCase();
                 const keywords = [
                     'verification code', 'confirmation code', 'enter the code',
                     'confirm your phone', 'confirm your mobile', 'two-factor',
-                    'تأكيد', 'الرمز', 'رمز التحقق', 'ادخل الكود'
+                    'authentication code', 'two-step verification',
+                    'تأكيد', 'الرمز', 'رمز التحقق', 'ادخل الكود', 'المصادقة الثنائية'
                 ];
                 const hasText = keywords.some(k => text.includes(k));
                 return (hasOtpInput || hasText) ? 'YES' : 'NO';

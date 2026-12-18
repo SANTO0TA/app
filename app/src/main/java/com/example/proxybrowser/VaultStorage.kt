@@ -369,7 +369,11 @@ class VaultStorage(private val context: Context) {
             val line = VaultAccount.singleLine(raw).trim()
             if (line.isEmpty()) return null
 
-            if (line.contains("|")) {
+            val hasPipeInColonCookies = line.contains(":") &&
+                line.contains("|") &&
+                looksLikeCookies(line.substringBefore("|").substringAfter(":", ""))
+
+            if (line.contains("|") && !hasPipeInColonCookies) {
                 val parts = line.split("|").map { it.trim() }
                 var uid = ""
                 var pass = ""
@@ -381,13 +385,14 @@ class VaultStorage(private val context: Context) {
                 for (part in parts) {
                     if (part.isEmpty()) continue
                     when {
+                        twoFa.isEmpty() && part.startsWith("otpauth://", ignoreCase = true) -> twoFa = part
                         looksLikeCookies(part) -> {
                             cookies = part
                             if (uid.isEmpty()) uid = extractUidFromCookies(part)
                         }
                         part.contains("@") && email.isEmpty() -> email = part
                         uid.isEmpty() && part.matches(UID_REGEX) -> uid = part
-                        twoFa.isEmpty() && part.replace(" ", "").matches(BASE32_REGEX) -> twoFa = part
+                        twoFa.isEmpty() && part.replace(Regex("[\\s\\u00A0-]+"), "").trimEnd('=').uppercase(java.util.Locale.US).matches(BASE32_REGEX) -> twoFa = part
                         pass.isEmpty() -> pass = part
                         email.isEmpty() -> email = part
                         else -> note = if (note.isEmpty()) part else "$note | $part"
@@ -422,13 +427,30 @@ class VaultStorage(private val context: Context) {
                 var cookies = ""
                 var twoFa = ""
                 if (rest.isNotEmpty()) {
-                    if (!rest.contains("=") &&
-                        !rest.contains(";") &&
-                        rest.replace(" ", "").matches(BASE32_REGEX)
-                    ) {
-                        twoFa = rest
-                    } else {
-                        cookies = rest
+                    val colonAfter2fa = rest.substringAfter(":", "")
+                    val before2faColon = rest.substringBefore(":").trim()
+                    val cleanRest = rest.replace(Regex("[\\s\\u00A0-]+"), "").trimEnd('=').uppercase(java.util.Locale.US)
+                    val cleanBeforeColon = before2faColon.replace(Regex("[\\s\\u00A0-]+"), "").trimEnd('=').uppercase(java.util.Locale.US)
+                    when {
+                        rest.startsWith("otpauth://", ignoreCase = true) -> {
+                            twoFa = rest
+                        }
+                        rest.contains(":") &&
+                            looksLikeCookies(colonAfter2fa) &&
+                            !before2faColon.contains("=") &&
+                            !before2faColon.contains(";") &&
+                            cleanBeforeColon.matches(BASE32_REGEX) -> {
+                            twoFa = before2faColon
+                            cookies = colonAfter2fa.trim()
+                        }
+                        !rest.contains("=") &&
+                            !rest.contains(";") &&
+                            cleanRest.matches(BASE32_REGEX) -> {
+                            twoFa = rest
+                        }
+                        else -> {
+                            cookies = rest
+                        }
                     }
                 }
                 return VaultAccount(

@@ -78,18 +78,63 @@ class MainActivity : AppCompatActivity() {
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var lastSubmittedEmail: String = ""
+    private lateinit var autofillEngine: IsolatedAutofillEngine
+    private var activeVaultAccount: VaultAccount? = null
+    private var pendingAutoCredFill: Boolean = false
+    private var lastAutoTotpAt: Long = 0L
+    private var autoFillRunnable: Runnable? = null
+    private var autoTotpRetryRunnable: Runnable? = null
 
     private val vaultLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-                val cookies = res.data?.getStringExtra(VaultActivity.EXTRA_LOAD_COOKIES).orEmpty()
-                val label = res.data?.getStringExtra(VaultActivity.EXTRA_LOAD_LABEL).orEmpty()
-                if (cookies.isNotBlank()) {
+                val data = res.data!!
+                val accountId = data.getStringExtra(VaultActivity.EXTRA_LOAD_ACCOUNT_ID).orEmpty()
+                val stored = if (accountId.isNotBlank()) {
+                    storage.loadAccounts().firstOrNull { it.id == accountId }
+                } else {
+                    null
+                }
+                val cookies = data.getStringExtra(VaultActivity.EXTRA_LOAD_COOKIES).orEmpty()
+                    .ifBlank { stored?.cookies.orEmpty() }
+                val email = data.getStringExtra(VaultActivity.EXTRA_LOAD_EMAIL).orEmpty()
+                    .ifBlank { stored?.emailOrPhone.orEmpty() }
+                val pass = data.getStringExtra(VaultActivity.EXTRA_LOAD_PASS).orEmpty()
+                    .ifEmpty { stored?.password.orEmpty() }
+                val twoFa = data.getStringExtra(VaultActivity.EXTRA_LOAD_2FA).orEmpty()
+                    .ifBlank { stored?.twoFactorSecret.orEmpty() }
+                val label = data.getStringExtra(VaultActivity.EXTRA_LOAD_LABEL).orEmpty()
+                val uid = stored?.uid.orEmpty().ifBlank { VaultStorage.extractUidFromCookies(cookies) }
+                val hasAnyData = cookies.isNotBlank() ||
+                    email.isNotBlank() ||
+                    pass.isNotBlank() ||
+                    twoFa.isNotBlank() ||
+                    uid.isNotBlank()
+                if (hasAnyData) {
+                    autoFillRunnable?.let { uiHandler.removeCallbacks(it) }
+                    autoTotpRetryRunnable?.let { uiHandler.removeCallbacks(it) }
+                    val acc = VaultAccount(
+                        id = accountId.ifBlank { stored?.id.orEmpty() },
+                        uid = uid,
+                        name = stored?.name.orEmpty(),
+                        emailOrPhone = email,
+                        password = pass,
+                        twoFactorSecret = twoFa,
+                        cookies = cookies
+                    )
+                    activeVaultAccount = acc
+                    lastSubmittedEmail = email.ifBlank { uid }
+                    pendingAutoCredFill = email.isNotBlank() || uid.isNotBlank() || pass.isNotBlank()
+                    lastAutoTotpAt = 0L
                     sessionManager.clearAllWebData()
-                    sessionManager.injectCookiesForDomain("https://m.facebook.com", cookies)
-                    sessionManager.injectCookiesForDomain("https://www.facebook.com", cookies)
+                    if (cookies.isNotBlank()) {
+                        sessionManager.injectCookiesForDomain("https://m.facebook.com", cookies)
+                        sessionManager.injectCookiesForDomain("https://www.facebook.com", cookies)
+                    }
                     loadFacebookHome()
-                    toast("تم تحميل كوكيز: $label")
+                    val displayLabel = label.ifBlank { acc.effectiveLabel }
+                    val modeNote = if (cookies.isNotBlank()) "كوكيز + Autofill" else "جلسة معزولة + Autofill"
+                    toast("تم تحميل: $displayLabel ($modeNote)")
                 }
             }
         }
@@ -111,6 +156,7 @@ class MainActivity : AppCompatActivity() {
 
         storage = VaultStorage(this)
         sessionManager = SessionManager(this)
+        autofillEngine = IsolatedAutofillEngine(this)
 
         bindViews()
         setupWebView()
@@ -147,6 +193,87 @@ class MainActivity : AppCompatActivity() {
         tvProxyBadge = findViewById(R.id.tvProxyBadge)
         fabFacebook = findViewById(R.id.fabFacebook)
         btnToggleDesktop = findViewById(R.id.btnToggleDesktop)
+    }
+
+    private fun scheduleVaultAutofillIfNeeded(view: WebView?, url: String?) {
+        val acc = activeVaultAccount ?: return
+        val wv = view ?: return
+        val host = try {
+            Uri.parse(url.orEmpty()).host?.lowercase(java.util.Locale.US).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val isFacebook = host == "facebook.com" || host.endsWith(".facebook.com")
+        if (!isFacebook) return
+
+        autoFillRunnable?.let { uiHandler.removeCallbacks(it) }
+        val task = Runnable {
+            if (isFinishing || isDestroyed) return@Runnable
+            val currentAcc = activeVaultAccount ?: return@Runnable
+            if (pendingAutoCredFill &&
+                (currentAcc.emailOrPhone.isNotBlank() || currentAcc.uid.isNotBlank() || currentAcc.password.isNotBlank())
+            ) {
+                val loginCheckJs = """
+                    (function() {
+                        const els = document.querySelectorAll(
+                            'input[type="password"], input[name="pass"], input[id="m_login_password"], input[name="email"], input[id="m_login_email"]'
+                        );
+                        for (const el of els) {
+                            if (el.disabled || el.readOnly) continue;
+                            const t = (el.getAttribute('type') || '').toLowerCase();
+                            if (t === 'hidden') continue;
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) return 'YES';
+                        }
+                        return 'NO';
+                    })();
+                """.trimIndent()
+                wv.evaluateJavascript(loginCheckJs) { res ->
+                    if (isFinishing || isDestroyed) return@evaluateJavascript
+                    val isLogin = res?.trim()?.trim('"')?.equals("YES", ignoreCase = true) == true
+                    if (isLogin) {
+                        autofillEngine.injectAccountCredentials(wv, currentAcc) { fillRes ->
+                            if (fillRes.contains("email=1") || fillRes.contains("pass=1")) {
+                                pendingAutoCredFill = false
+                                toast("تم تعبئة بيانات الدخول تلقائيًا")
+                            }
+                        }
+                    }
+                }
+            }
+            if (currentAcc.twoFactorSecret.isNotBlank()) {
+                autofillEngine.detectVerificationScreen(wv) { detected ->
+                    if (detected && !isFinishing && !isDestroyed) {
+                        tryInjectTotpWithFreshness(wv, currentAcc)
+                    }
+                }
+            }
+        }
+        autoFillRunnable = task
+        uiHandler.postDelayed(task, 700L)
+    }
+
+    private fun tryInjectTotpWithFreshness(wv: WebView, acc: VaultAccount) {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoTotpAt < 10_000L) return
+        val totp = TotpGenerator.generate(acc.twoFactorSecret) ?: return
+        if (totp.remainingSeconds <= 2) {
+            autoTotpRetryRunnable?.let { uiHandler.removeCallbacks(it) }
+            val retry = Runnable {
+                if (!isFinishing && !isDestroyed && activeVaultAccount?.id == acc.id) {
+                    tryInjectTotpWithFreshness(wv, acc)
+                }
+            }
+            autoTotpRetryRunnable = retry
+            uiHandler.postDelayed(retry, (totp.remainingSeconds + 1) * 1000L)
+            return
+        }
+        autofillEngine.injectTotpIfAvailable(wv, acc) { res ->
+            if (res == "CODE_INJECTED") {
+                lastAutoTotpAt = System.currentTimeMillis()
+                toast("تم إدخال كود 2FA (${totp.remainingSeconds}s متبقية)")
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -200,6 +327,7 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                 }
                 sessionManager.saveCurrentCookiesSnapshot(sessionManager.getActiveSessionId())
+                scheduleVaultAutofillIfNeeded(view, url)
             }
 
             override fun onReceivedSslError(
@@ -699,6 +827,9 @@ class MainActivity : AppCompatActivity() {
         localProxy.stop()
         bgExecutor.shutdownNow()
         webView.destroy()
+        autoFillRunnable?.let { uiHandler.removeCallbacks(it) }
+        autoTotpRetryRunnable?.let { uiHandler.removeCallbacks(it) }
+        if (::autofillEngine.isInitialized) autofillEngine.shutdown()
         super.onDestroy()
     }
 
