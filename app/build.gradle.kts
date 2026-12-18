@@ -11,10 +11,28 @@ android {
         applicationId = "com.example.proxybrowser"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0.0"
+        versionCode = 4
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val firebaseDbUrl = ((project.findProperty("FIREBASE_DB_URL") as String?)
+            ?: System.getenv("FIREBASE_DB_URL") ?: "")
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val firebaseApiKey = ((project.findProperty("FIREBASE_API_KEY") as String?)
+            ?: System.getenv("FIREBASE_API_KEY") ?: "")
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+
+        buildConfigField("String", "FIREBASE_DB_URL", "\"$firebaseDbUrl\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
@@ -40,6 +58,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ProxyBrowser"
-include(":app")
+include(":app", ":admin")

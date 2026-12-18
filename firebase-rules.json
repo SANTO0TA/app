@@ -1,0 +1,18 @@
+{
+  "rules": {
+    "config": {
+      "global": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === 'REPLACE_WITH_ADMIN_UID'"
+      }
+    },
+    "users": {
+      ".read": "auth != null && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+      ".write": "auth != null && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+      "$deviceId": {
+        ".read": "auth != null && (auth.uid === 'REPLACE_WITH_ADMIN_UID' || data.child('ownerUid').val() === auth.uid)",
+        ".write": "auth != null && (auth.uid === 'REPLACE_WITH_ADMIN_UID' || (!data.exists() && newData.child('ownerUid').val() === auth.uid && newData.child('enabled').val() === false && newData.child('mode').val() === 'PROXY_LIST' && newData.child('expiresAt').val() === 0) || (data.exists() && data.child('ownerUid').val() === auth.uid && newData.child('ownerUid').val() === auth.uid && newData.child('enabled').val() === data.child('enabled').val() && newData.child('mode').val() === data.child('mode').val() && newData.child('expiresAt').val() === data.child('expiresAt').val() && newData.child('label').val() === data.child('label').val()))"
+      }
+    }
+  }
+}
