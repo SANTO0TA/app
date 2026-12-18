@@ -61,6 +61,7 @@ class GateController(
     @Volatile private var lastGlobalFingerprint: String = ""
     @Volatile private var statusLine: String = "جارٍ التحقق من التفعيل..."
     @Volatile private var initialHomeLoaded: Boolean = false
+    @Volatile private var userPausedProxy: Boolean = false
     @Volatile private var lastSnapshot: LicenseManager.LicenseSnapshot =
         LicenseManager.LicenseSnapshot("", LicenseManager.LockReason.CHECKING, message = "جارٍ التحقق...")
 
@@ -116,7 +117,7 @@ class GateController(
                 dot?.setColor(COL_GREEN)
             }
             gateState == GateState.CONNECTING -> {
-                tvProxyBadge.text = "جارٍ تأكيد ألمانيا..."
+                tvProxyBadge.text = "جارٍ تأكيد ${lastSnapshot.effectiveCountryCode}..."
                 tvProxyBadge.setTextColor(COL_AMBER)
                 dot?.setColor(COL_AMBER)
             }
@@ -176,14 +177,16 @@ class GateController(
         })
         layout.addView(spacer(6))
 
-        layout.addView(makeButton("إعادة الاتصال / تبديل السيرفر", COL_BTN, COL_TEXT).apply {
+        layout.addView(makeButton("إيقاف البروكسي", COL_RED, Color.WHITE).apply { setOnClickListener { dialog.dismiss(); stopProxyByUser() } })
+        layout.addView(spacer(6))
+        layout.addView(makeButton("تشغيل البروكسي / إعادة الاتصال", COL_BTN, COL_TEXT).apply {
             setOnClickListener {
                 dialog.dismiss()
                 retry()
             }
         })
 
-        if (snap.isActive && snap.mode == LicenseManager.AccessMode.USER_CHOICE) {
+        if (false) {
             layout.addView(spacer(12))
             layout.addView(makeText("اختيار المحرك (مسموح لك):", 12f, COL_GREEN, bold = true))
             layout.addView(spacer(6))
@@ -224,7 +227,7 @@ class GateController(
             val res = localProxy.checkExitInfo(timeoutMs = 15_000)
             safeUi {
                 res.onSuccess { info ->
-                    if (!info.isGermany) {
+                    if (!info.countryCode.equals(lastSnapshot.effectiveCountryCode, ignoreCase = true)) {
                         lastExitInfo = null
                         lockWebViewAndProxy("تحذير: الدولة الناتجة (${info.countryCode}) ليست ألمانيا! تم تفعيل Kill-Switch.")
                         gateState = GateState.FAILED
@@ -336,7 +339,7 @@ class GateController(
                     }
                     lastExitInfo = info
                     gateState = GateState.READY
-                    statusLine = "متصل بألمانيا: ${info.ip} [DE]"
+                    statusLine = "متصل ($targetCountry): ${info.ip} [$targetCountry]"
                     renderOverlay()
                     onStatusChanged()
                     if (!initialHomeLoaded) {
@@ -526,7 +529,7 @@ class GateController(
         modeSwitchRow.addView(btnMode1)
         modeSwitchRow.addView(btnMode3)
 
-        btnRetry = makeButton("إعادة المحاولة / تحقق الآن", COL_BTN, COL_TEXT).apply {
+        btnRetry = makeButton("تشغيل البروكسي", COL_GREEN, COL_BG_DARK).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(40)
             ).apply { topMargin = dp(12) }
@@ -557,7 +560,7 @@ class GateController(
         overlayView.visibility = View.VISIBLE
         overlayView.bringToFront()
 
-        val canChoose = snap.isActive && snap.mode == LicenseManager.AccessMode.USER_CHOICE
+        val canChoose = false
         modeSwitchRow.visibility = if (canChoose) View.VISIBLE else View.GONE
         if (canChoose) {
             val active = resolveTargetEngine(snap.mode)

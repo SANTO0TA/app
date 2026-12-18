@@ -42,6 +42,7 @@ class TorManager(private val context: Context) {
     @Synchronized
     fun start(
         bridges: String,
+        countryCode: String = "DE",
         timeoutMs: Long = 90_000L,
         onProgress: (Int, String) -> Unit
     ): Result<Int> {
@@ -66,7 +67,8 @@ class TorManager(private val context: Context) {
         sb.appendLine("DataDirectory ${dataDir.absolutePath}")
         sb.appendLine("GeoIPFile ${geoip.absolutePath}")
         sb.appendLine("GeoIPv6File ${geoip6.absolutePath}")
-        sb.appendLine("ExitNodes {de}")
+        val cc = countryCode.trim().lowercase().ifBlank { "de" }
+        sb.appendLine("ExitNodes {$cc}")
         sb.appendLine("StrictNodes 1")
         sb.appendLine("ClientOnly 1")
         sb.appendLine("SafeSocks 1")

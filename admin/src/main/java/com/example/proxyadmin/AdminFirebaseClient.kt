@@ -21,7 +21,8 @@ data class UserRecord(
     val expiresAt: Long,
     val createdAt: Long,
     val lastSeen: Long,
-    val appVersion: String
+    val appVersion: String,
+    val countryCode: String = ""
 )
 
 data class GlobalConfig(
@@ -187,7 +188,8 @@ class AdminFirebaseClient(private val context: Context) {
                     expiresAt = obj.optLong("expiresAt", 0L),
                     createdAt = obj.optLong("createdAt", 0L),
                     lastSeen = obj.optLong("lastSeen", 0L),
-                    appVersion = jStr(obj, "appVersion")
+                    appVersion = jStr(obj, "appVersion"),
+                    countryCode = jStr(obj, "countryCode").uppercase()
                 )
             )
         }
@@ -214,7 +216,8 @@ class AdminFirebaseClient(private val context: Context) {
                     globalStop = json.optBoolean("globalStop", false),
                     proxyListUrl = jStr(json, "proxyListUrl"),
                     deProxies = jStr(json, "deProxies"),
-                    torBridges = jStr(json, "torBridges")
+                    torBridges = jStr(json, "torBridges"),
+                    countryCode = jStr(json, "countryCode").uppercase().ifBlank { "DE" }
                 )
             )
         } catch (e: Exception) {
@@ -240,7 +243,18 @@ class AdminFirebaseClient(private val context: Context) {
         }
     }
 
-    fun deleteUser(deviceId: String): Result<Unit> {
+    fun bulkPatchCountries(deviceIds: Collection<String>, countryCode: String?): Result<Unit> {
+    val token = ensureValidToken().getOrElse { return Result.failure(it) }
+    return try {
+        val json = JSONObject()
+        val value: Any = countryCode?.trim()?.uppercase()?.takeIf { it.length == 2 } ?: JSONObject.NULL
+        for (id in deviceIds) json.put("$id/countryCode", value)
+        val (code, body) = rtdbRequest("PATCH", "/users.json", token, json.toString())
+        if (code !in 200..299) return Result.failure(IOException("فشل التعديل الجماعي ($code): $body"))
+        Result.success(Unit)
+    } catch (e: Exception) { Result.failure(e) }
+}
+fun deleteUser(deviceId: String): Result<Unit> {
         val token = ensureValidToken().getOrElse { return Result.failure(it) }
         return try {
             val encId = URLEncoder.encode(deviceId, "UTF-8")
@@ -262,6 +276,7 @@ class AdminFirebaseClient(private val context: Context) {
                 .put("proxyListUrl", cfg.proxyListUrl.trim())
                 .put("deProxies", cfg.deProxies.trim())
                 .put("torBridges", cfg.torBridges.trim())
+                .put("countryCode", cfg.countryCode.trim().uppercase().ifBlank { "DE" })
                 .toString()
             val (code, body) = rtdbRequest("PUT", "/config/global.json", token, json)
             if (code !in 200..299) {

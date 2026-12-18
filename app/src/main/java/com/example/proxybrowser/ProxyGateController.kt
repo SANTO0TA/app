@@ -87,11 +87,11 @@ class ProxyGateController(
         for (i in 0 until maxChecks) {
             if (myGen != gen.get()) return
             val cfg = candidates[i]
-            onStatus("جارٍ فحص بروكسي ألماني ${i + 1}/$maxChecks (${cfg.host})...")
+            onStatus("جارٍ فحص بروكسي $targetCountry ${i + 1}/$maxChecks (${cfg.host})...")
             localProxy.updatePool(listOf(cfg), dropActiveConnections = true)
             val infoRes = localProxy.checkExitInfo(timeoutMs = 10_000)
             val info = infoRes.getOrNull()
-            if (info != null && info.isGermany) {
+            if (info != null && info.countryCode.equals(targetCountry, ignoreCase = true)) {
                 val ordered = listOf(cfg) + candidates.filter { it != cfg }
                 localProxy.updatePool(ordered, dropActiveConnections = false)
                 applyProxyOverrideStrict(probePort) {
@@ -106,7 +106,7 @@ class ProxyGateController(
         localProxy.killActiveConnections()
         localProxy.stop()
         activeEngine = null
-        onFailed("لم ينجح أي بروكسي ألماني من القائمة — تم قفل الاتصال (Kill-Switch).")
+        onFailed("لم ينجح أي بروكسي للدولة ($targetCountry) — تم قفل الاتصال (Kill-Switch).")
     }
 
     private fun activateTorDe(
@@ -152,7 +152,7 @@ class ProxyGateController(
             return
         }
 
-        onStatus("جارٍ تأكيد أن عنوان الخروج ألماني (DE)...")
+        onStatus("جارٍ تأكيد أن عنوان الخروج من ($targetCountry)...")
         val info = localProxy.checkExitInfo(timeoutMs = 25_000).getOrElse {
             torManager.stop()
             localProxy.stop()

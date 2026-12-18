@@ -18,11 +18,11 @@ jobs:
           python-version: "3.11"
       - name: Verify German HTTPS proxies
         run: python3 scripts/update_de_proxies.py
-      - name: Commit de_proxies.json if updated
+      - name: Commit proxy lists if updated
         run: |
-          if [ -f de_proxies.json ]; then
+          if [ -f de_proxies.json ] || [ -f proxies_by_country.json ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add de_proxies.json
-            git diff --cached --quiet || (git commit -m "Update verified DE proxy list" && git push)
+            git add -A de_proxies.json proxies_by_country.json
+            git diff --cached --quiet || (git commit -m "Update verified multi-country proxy lists" && git push)
           fi

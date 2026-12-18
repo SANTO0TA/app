@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -40,6 +41,8 @@ class AdminMainActivity : AppCompatActivity() {
     private var currentFilter = Filter.ALL
     private var searchQuery = ""
     private var reloadScheduled = false
+    private val selectedDevices = LinkedHashSet<String>()
+    private val favPrefs by lazy { getSharedPreferences("admin_country_favs", Context.MODE_PRIVATE) }
 
     private lateinit var rootContainer: LinearLayout
     private var listContainer: LinearLayout? = null
@@ -343,7 +346,7 @@ class AdminMainActivity : AppCompatActivity() {
 
         val activeCount = allUsers.count { it.enabled }
         val pendingCount = allUsers.count { !it.enabled && it.label.isBlank() }
-        tvStats?.text = "الإجمالي: ${allUsers.size}  |  مفعّل: $activeCount  |  جديد: $pendingCount"
+        tvStats?.text = "الكل: ${allUsers.size} | مفعّل: $activeCount | العام: ${globalConfig.countryCode}"
 
         val filtered = allUsers.filter { u ->
             val matchFilter = when (currentFilter) {
@@ -615,7 +618,32 @@ class AdminMainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showAdminInfoDialog() {
+    private fun getFavoriteCountries(): MutableSet<String> = favPrefs.getStringSet("favs", setOf("DE", "NL", "US", "GB", "FR"))!!.toMutableSet()
+private fun toggleFavoriteCountry(cc: String) { val s = getFavoriteCountries(); if (s.contains(cc)) s.remove(cc) else s.add(cc); favPrefs.edit().putStringSet("favs", s).apply() }
+private fun showCountryPickerDialog(title: String, allowResetGlobal: Boolean, onPicked: (String?) -> Unit) {
+    val allCodes = Locale.getISOCountries().map { code -> code to "$code — ${Locale("", code).getDisplayCountry(Locale("ar"))}" }.sortedBy { it.second }
+    val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(6)) }
+    val etFilter = styledInput("ابحث باسم الدولة أو الكود (DE, NL, US)...", InputType.TYPE_CLASS_TEXT)
+    wrap.addView(etFilter); wrap.addView(spacer(6))
+    val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    wrap.addView(ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)); addView(listBox) })
+    val dialog = MaterialAlertDialogBuilder(this).setTitle(title).setView(wrap).setNegativeButton("إلغاء", null).apply { if (allowResetGlobal) setNeutralButton("رجوع للعام (${globalConfig.countryCode})") { _, _ -> onPicked(null) } }.create()
+    fun renderList(q: String) {
+        listBox.removeAllViews(); val favs = getFavoriteCountries(); val query = q.trim().lowercase(Locale.ROOT)
+        val filtered = allCodes.filter { (code, label) -> query.isEmpty() || code.lowercase(Locale.ROOT).contains(query) || label.lowercase(Locale.ROOT).contains(query) }.sortedWith(compareByDescending<Pair<String, String>> { favs.contains(it.first) }.thenBy { it.second })
+        for ((code, label) in filtered) {
+            val isFav = favs.contains(code)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = rounded(if (isFav) COL_CARD else COL_INPUT, 8, if (isFav) COL_AMBER else COL_BORDER); setPadding(dp(10), dp(6), dp(6), dp(6)); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(3), 0, dp(3)) } }
+            row.addView(text(label, 12.5f, COL_TEXT, bold = isFav).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f); setOnClickListener { dialog.dismiss(); onPicked(code) } })
+            row.addView(smallBtn(if (isFav) "★" else "☆", if (isFav) COL_AMBER else COL_BTN).apply { setTextColor(if (isFav) COL_BG_DARK else COL_TEXT); setOnClickListener { toggleFavoriteCountry(code); renderList(etFilter.text.toString()) } })
+            listBox.addView(row)
+        }
+    }
+    renderList("")
+    etFilter.addTextChangedListener(object : TextWatcher { override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}; override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderList(s?.toString() ?: "") }; override fun afterTextChanged(s: Editable?) {} })
+    dialog.show()
+}
+private fun showAdminInfoDialog() {
         val uid = client.adminUid.ifBlank { "غير متاح" }
         MaterialAlertDialogBuilder(this)
             .setTitle("حساب الأدمن")
