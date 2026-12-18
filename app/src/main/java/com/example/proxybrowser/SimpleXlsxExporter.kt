@@ -10,7 +10,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Lightweight zero-dependency Vault exporter supporting:
- *  - TXT (template formatted)
+ *  - TXT (template formatted, guaranteed single line per account)
  *  - CSV (UTF-8 with BOM for clean Arabic display in Excel)
  *  - Genuine Excel (.xlsx) generated via pure Kotlin OpenXML ZIP packaging.
  */
@@ -27,10 +27,11 @@ object SimpleXlsxExporter {
         "Cookies",
         "Proxy",
         "Note",
-        "Created At"
+        "Created At",
+        "Email:Pass:Cookies"
     )
 
-    private val DATE_FMT = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    private const val DATE_FORMAT_PATTERN = "yyyy-MM-dd HH:mm"
 
     fun exportTxt(
         accounts: List<VaultAccount>,
@@ -40,36 +41,25 @@ object SimpleXlsxExporter {
     ) {
         val sb = StringBuilder()
         accounts.forEach { acc ->
-            sb.append(template.format(acc, customPattern)).append("\n")
+            val line = VaultAccount.singleLine(template.format(acc, customPattern))
+            sb.append(line).append("\n")
         }
         outputStream.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
         outputStream.flush()
     }
 
+    fun exportColonTxt(accounts: List<VaultAccount>, outputStream: OutputStream) {
+        exportTxt(accounts, ExportTemplate.EMAIL_PASS_COOKIES, "", outputStream)
+    }
+
     fun exportCsv(accounts: List<VaultAccount>, outputStream: OutputStream) {
+        val dateFmt = SimpleDateFormat(DATE_FORMAT_PATTERN, Locale.US)
         val sb = StringBuilder()
         // UTF-8 BOM for Arabic compatibility in Microsoft Excel
         sb.append("\uFEFF")
         sb.append(HEADERS.joinToString(",") { csvCell(it) }).append("\r\n")
         accounts.forEach { acc ->
-            val totp = if (acc.twoFactorSecret.isNotBlank()) {
-                TotpGenerator.generate(acc.twoFactorSecret)?.code.orEmpty()
-            } else {
-                ""
-            }
-            val row = listOf(
-                acc.uid,
-                acc.name,
-                acc.emailOrPhone,
-                acc.password,
-                acc.twoFactorSecret,
-                totp,
-                acc.status,
-                acc.cookies,
-                acc.proxyUsed,
-                acc.note,
-                DATE_FMT.format(Date(acc.createdAt))
-            )
+            val row = buildRowValues(acc, dateFmt)
             sb.append(row.joinToString(",") { csvCell(it) }).append("\r\n")
         }
         outputStream.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
@@ -87,12 +77,35 @@ object SimpleXlsxExporter {
         }
     }
 
+    private fun buildRowValues(acc: VaultAccount, dateFmt: SimpleDateFormat): List<String> {
+        val totp = if (acc.twoFactorSecret.isNotBlank()) {
+            TotpGenerator.generate(acc.twoFactorSecret)?.code.orEmpty()
+        } else {
+            ""
+        }
+        return listOf(
+            acc.uid,
+            acc.name,
+            acc.emailOrPhone,
+            acc.password,
+            acc.twoFactorSecret,
+            totp,
+            acc.status,
+            acc.cookies,
+            acc.proxyUsed,
+            acc.note,
+            dateFmt.format(Date(acc.createdAt)),
+            acc.toColonFormat()
+        )
+    }
+
     private fun buildSheetXml(accounts: List<VaultAccount>): String {
+        val dateFmt = SimpleDateFormat(DATE_FORMAT_PATTERN, Locale.US)
         val sb = StringBuilder(4096)
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
         sb.append("<cols>")
-        val widths = intArrayOf(18, 18, 26, 20, 26, 14, 14, 48, 24, 24, 18)
+        val widths = intArrayOf(18, 18, 26, 20, 26, 14, 16, 48, 24, 24, 18, 52)
         widths.forEachIndexed { idx, w ->
             val colIdx = idx + 1
             sb.append("""<col min="$colIdx" max="$colIdx" width="$w" customWidth="1"/>""")
@@ -110,24 +123,7 @@ object SimpleXlsxExporter {
         accounts.forEachIndexed { rowIdx, acc ->
             val rNum = rowIdx + 2
             val styleIdx = if (rowIdx % 2 == 0) 2 else 3
-            val totp = if (acc.twoFactorSecret.isNotBlank()) {
-                TotpGenerator.generate(acc.twoFactorSecret)?.code.orEmpty()
-            } else {
-                ""
-            }
-            val values = listOf(
-                acc.uid,
-                acc.name,
-                acc.emailOrPhone,
-                acc.password,
-                acc.twoFactorSecret,
-                totp,
-                acc.status,
-                acc.cookies,
-                acc.proxyUsed,
-                acc.note,
-                DATE_FMT.format(Date(acc.createdAt))
-            )
+            val values = buildRowValues(acc, dateFmt)
             sb.append("""<row r="$rNum" ht="20" customHeight="1">""")
             values.forEachIndexed { colIdx, value ->
                 val ref = "${colLetter(colIdx)}$rNum"
@@ -137,7 +133,8 @@ object SimpleXlsxExporter {
         }
 
         sb.append("</sheetData>")
-        sb.append("""<autoFilter ref="A1:K${accounts.size + 1}"/>""")
+        val lastCol = colLetter(HEADERS.lastIndex)
+        sb.append("""<autoFilter ref="A1:$lastCol${accounts.size + 1}"/>""")
         sb.append("</worksheet>")
         return sb.toString()
     }
@@ -158,7 +155,10 @@ object SimpleXlsxExporter {
     }
 
     private fun csvCell(raw: String): String {
-        val escaped = raw.replace("\"", "\"\"")
+        val single = VaultAccount.singleLine(raw)
+        // Guard against leading '=' formula evaluation without corrupting '+20...' phones or '@' handles.
+        val safe = if (single.startsWith("=")) "'$single" else single
+        val escaped = safe.replace("\"", "\"\"")
         return "\"$escaped\""
     }
 

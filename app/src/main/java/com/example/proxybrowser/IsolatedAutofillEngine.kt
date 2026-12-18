@@ -1,131 +1,242 @@
-package com.santoota.proxybrowser
+package com.example.proxybrowser
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
-import java.util.Locale
-import kotlin.random.Random
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 data class AutofillConfig(
-    val fixedPassword: String,
+    val fixedPassword: String = "",
     val codeApiUrl: String = "",
     val codeApiHeader: String = "",
     val maxResubmitAttempts: Int = 1
 )
 
+/**
+ * Helper for filling saved [VaultAccount] credentials and verification codes inside an isolated WebView.
+ * Runs network polling strictly off the main thread with safe cancellation and JS string escaping.
+ */
 class IsolatedAutofillEngine(context: Context) {
-    private val prefs = context.getSharedPreferences("proxybrowser_autofill_cfg", Context.MODE_PRIVATE)
-    private val resubmitCounts = mutableMapOf<String, Int>()
 
-    private val firstNames = listOf(
-        "Adam", "Omar", "Liam", "Noah", "Lucas", "Mateo", "Tariq", "Zayd",
-        "Maya", "Sara", "Nora", "Lina", "Elena", "Chloe", "Hana", "Salma"
-    )
-    private val lastNames = listOf(
-        "Haddad", "Mansour", "Khoury", "Rossi", "Silva", "Weber", "Miller", "Carter",
-        "Nassar", "Farah", "Costa", "Bauer", "Hayes", "Brooks", "Gomez", "Adams"
-    )
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val verifyAttemptCounts = mutableMapOf<String, Int>()
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pollGeneration = AtomicInteger(0)
 
     fun saveConfig(config: AutofillConfig) {
         prefs.edit()
-            .putString("fixed_password", config.fixedPassword)
-            .putString("code_api_url", config.codeApiUrl)
-            .putString("code_api_header", config.codeApiHeader)
-            .putInt("max_resubmit_attempts", config.maxResubmitAttempts.coerceIn(0, 3))
+            .putString(KEY_FIXED_PASSWORD, config.fixedPassword)
+            .putString(KEY_CODE_API_URL, config.codeApiUrl.trim())
+            .putString(KEY_CODE_API_HEADER, config.codeApiHeader.trim())
+            .putInt(KEY_MAX_ATTEMPTS, config.maxResubmitAttempts.coerceIn(0, 3))
             .apply()
     }
 
     fun loadConfig(): AutofillConfig = AutofillConfig(
-        fixedPassword = prefs.getString("fixed_password", "") ?: "",
-        codeApiUrl = prefs.getString("code_api_url", "") ?: "",
-        codeApiHeader = prefs.getString("code_api_header", "") ?: "",
-        maxResubmitAttempts = prefs.getInt("max_resubmit_attempts", 1)
+        fixedPassword = prefs.getString(KEY_FIXED_PASSWORD, "") ?: "",
+        codeApiUrl = prefs.getString(KEY_CODE_API_URL, "") ?: "",
+        codeApiHeader = prefs.getString(KEY_CODE_API_HEADER, "") ?: "",
+        maxResubmitAttempts = prefs.getInt(KEY_MAX_ATTEMPTS, 1).coerceIn(0, 3)
     )
 
-    fun randomFirstName(): String = firstNames[Random.nextInt(firstNames.size)]
-    fun randomLastName(): String = lastNames[Random.nextInt(lastNames.size)]
-
-    fun randomAdultBirthdate(): Triple<Int, Int, Int> {
-        val nowYear = Calendar.getInstance().get(Calendar.YEAR)
-        val maxBirthYear = nowYear - 19
-        val minBirthYear = nowYear - 36
-        val year = Random.nextInt(minBirthYear, maxBirthYear + 1)
-        val month = Random.nextInt(1, 13)
-        val day = Random.nextInt(1, 29)
-        return Triple(day, month, year)
+    fun escapeJsString(raw: String): String = buildString(raw.length + 16) {
+        for (ch in raw) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '\'' -> append("\\'")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\u2028' -> append("\\u2028")
+                '\u2029' -> append("\\u2029")
+                else -> append(ch)
+            }
+        }
     }
 
-    fun injectAutofillJs(webView: WebView, passwordOverride: String? = null) {
-        val cfg = loadConfig()
-        val password = (passwordOverride ?: cfg.fixedPassword).replace("\\", "\\\\").replace("'", "\\'")
-        val first = randomFirstName()
-        val last = randomLastName()
-        val (day, month, year) = randomAdultBirthdate()
+    fun injectAccountCredentials(
+        webView: WebView,
+        account: VaultAccount,
+        onResult: ((String) -> Unit)? = null
+    ) {
+        val rawLogin = account.emailOrPhone.ifBlank { account.uid }
+        val rawPass = account.password.ifBlank { loadConfig().fixedPassword }
+        val login = escapeJsString(rawLogin)
+        val pass = escapeJsString(rawPass)
 
         val js = """
             (function() {
                 const setVal = (el, val) => {
-                    if (!el) return;
+                    if (!el || !val) return false;
                     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
                     if (setter && setter.set) setter.set.call(el, val); else el.value = val;
                     el.dispatchEvent(new Event('input', { bubbles: true }));
                     el.dispatchEvent(new Event('change', { bubbles: true }));
+                    return true;
                 };
-                const firstEl = document.querySelector('input[name*="firstname" i], input[aria-label*="first" i]');
-                const lastEl  = document.querySelector('input[name*="lastname" i], input[aria-label*="last" i], input[name*="surname" i]');
-                const passEl  = document.querySelector('input[type="password"], input[name*="pass" i], input[name*="reg_passwd" i]');
-                setVal(firstEl, '$first');
-                setVal(lastEl, '$last');
-                if ('$password'.length > 0) setVal(passEl, '$password');
-
-                const dayEl   = document.querySelector('select[name*="day" i], select[id*="day" i]');
-                const monthEl = document.querySelector('select[name*="month" i], select[id*="month" i]');
-                const yearEl  = document.querySelector('select[name*="year" i], select[id*="year" i]');
-                if (dayEl) { dayEl.value = '$day'; dayEl.dispatchEvent(new Event('change', { bubbles: true })); }
-                if (monthEl) { monthEl.value = '$month'; monthEl.dispatchEvent(new Event('change', { bubbles: true })); }
-                if (yearEl) { yearEl.value = '$year'; yearEl.dispatchEvent(new Event('change', { bubbles: true })); }
-                return 'OK:' + '$first ' + '$last' + ':' + '$day/$month/$year';
+                const emailEl = document.querySelector(
+                    'input[type="email"], input[name*="email" i], input[name*="user" i], input[name*="phone" i], input[autocomplete="username"], input[type="text"]'
+                );
+                const passEl = document.querySelector('input[type="password"], input[name*="pass" i]');
+                const eOk = setVal(emailEl, '$login');
+                const pOk = setVal(passEl, '$pass');
+                return 'OK:email=' + (eOk ? 1 : 0) + ',pass=' + (pOk ? 1 : 0);
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+
+        webView.evaluateJavascript(js) { res ->
+            onResult?.invoke(res?.trim()?.trim('"').orEmpty())
+        }
     }
 
-    fun triggerGuardedSameNumberResubmit(sessionKey: String, webView: WebView): Boolean {
-        val cfg = loadConfig()
-        val current = resubmitCounts[sessionKey] ?: 0
-        if (current >= cfg.maxResubmitAttempts) return false
-        resubmitCounts[sessionKey] = current + 1
-
+    fun injectCodeIntoWebView(
+        webView: WebView,
+        code: String,
+        onResult: ((String) -> Unit)? = null
+    ) {
+        val cleanCode = code.trim().replace(" ", "").replace("-", "")
+        if (cleanCode.isEmpty()) {
+            onResult?.invoke("EMPTY_CODE")
+            return
+        }
+        val safeCode = escapeJsString(cleanCode)
         val js = """
             (function() {
-                const bodyText = (document.body && document.body.innerText || '').toLowerCase();
-                const looksLikeConfirm = bodyText.includes('confirm') || bodyText.includes('code') || bodyText.includes('تأكيد') || bodyText.includes('الرمز');
-                if (!looksLikeConfirm) return 'SKIP_NOT_CONFIRM';
-                const links = Array.from(document.querySelectorAll('a, button'));
-                const changeBtn = links.find(el => /change|update|edit|تغيير|تعديل/i.test(el.innerText || ''));
-                if (changeBtn) { changeBtn.click(); return 'CLICKED_CHANGE'; }
-                const resendBtn = links.find(el => /resend|send again|إعادة إرسال/i.test(el.innerText || ''));
-                if (resendBtn) { resendBtn.click(); return 'CLICKED_RESEND'; }
-                return 'NO_ACTION';
+                const el = document.querySelector(
+                    'input[autocomplete="one-time-code"], input[name*="code" i], input[inputmode="numeric"], input[type="tel"]'
+                );
+                if (!el) return 'NO_CODE_INPUT';
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                if (setter && setter.set) setter.set.call(el, '$safeCode'); else el.value = '$safeCode';
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                el.focus();
+                return 'CODE_INJECTED';
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+
+        webView.evaluateJavascript(js) { res ->
+            onResult?.invoke(res?.trim()?.trim('"').orEmpty())
+        }
+    }
+
+    fun injectTotpIfAvailable(
+        webView: WebView,
+        account: VaultAccount,
+        onResult: ((String) -> Unit)? = null
+    ): Boolean {
+        if (account.twoFactorSecret.isBlank()) return false
+        val totp = TotpGenerator.generate(account.twoFactorSecret) ?: return false
+        injectCodeIntoWebView(webView, totp.code, onResult)
         return true
     }
 
+    fun detectVerificationScreen(webView: WebView, onResult: (Boolean) -> Unit) {
+        val js = """
+            (function() {
+                const hasOtpInput = !!document.querySelector(
+                    'input[autocomplete="one-time-code"], input[name*="code" i], input[name*="otp" i]'
+                );
+                const text = (document.body && document.body.innerText || '').toLowerCase();
+                const keywords = [
+                    'verification code', 'confirmation code', 'enter the code',
+                    'confirm your phone', 'confirm your mobile', 'two-factor',
+                    'تأكيد', 'الرمز', 'رمز التحقق', 'ادخل الكود'
+                ];
+                const hasText = keywords.some(k => text.includes(k));
+                return (hasOtpInput || hasText) ? 'YES' : 'NO';
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(js) { res ->
+            val detected = res?.trim()?.trim('"')?.equals("YES", ignoreCase = true) == true
+            onResult(detected)
+        }
+    }
+
+    fun canAttemptVerifyRetry(sessionKey: String): Boolean {
+        val cfg = loadConfig()
+        val current = verifyAttemptCounts[sessionKey] ?: 0
+        return current < cfg.maxResubmitAttempts
+    }
+
+    fun markVerifyRetry(sessionKey: String): Boolean {
+        val cfg = loadConfig()
+        val current = verifyAttemptCounts[sessionKey] ?: 0
+        if (current >= cfg.maxResubmitAttempts) return false
+        verifyAttemptCounts[sessionKey] = current + 1
+        return true
+    }
+
+    fun resetVerifyAttempts(sessionKey: String) {
+        verifyAttemptCounts.remove(sessionKey)
+    }
+
     fun pollCodeFromApi(timeoutSeconds: Int = 45, intervalMs: Long = 3500L): String? {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return null
+        }
+        val token = pollGeneration.incrementAndGet()
+        return pollCodeInternal(token, timeoutSeconds, intervalMs)
+    }
+
+    fun pollCodeAsync(
+        timeoutSeconds: Int = 45,
+        intervalMs: Long = 3500L,
+        onResult: (String?) -> Unit
+    ) {
+        val token = pollGeneration.incrementAndGet()
+        executor.execute {
+            val code = pollCodeInternal(token, timeoutSeconds, intervalMs)
+            mainHandler.post {
+                if (pollGeneration.get() == token) {
+                    onResult(code)
+                }
+            }
+        }
+    }
+
+    fun cancelPendingPoll() {
+        pollGeneration.incrementAndGet()
+    }
+
+    fun shutdown() {
+        cancelPendingPoll()
+        executor.shutdownNow()
+    }
+
+    private fun pollCodeInternal(token: Int, timeoutSeconds: Int, intervalMs: Long): String? {
         val cfg = loadConfig()
         val urlStr = cfg.codeApiUrl.trim()
         if (urlStr.isEmpty()) return null
 
-        val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
-        val codeRegex = Regex("""\b\d{5,8}\b""")
+        val parsedUrl = try {
+            URL(urlStr)
+        } catch (_: Exception) {
+            return null
+        }
+        if (parsedUrl.protocol != "http" && parsedUrl.protocol != "https") {
+            return null
+        }
 
-        while (System.currentTimeMillis() < deadline) {
+        val safeTimeout = timeoutSeconds.coerceIn(5, 180)
+        val safeInterval = intervalMs.coerceIn(1000L, 15000L)
+        val deadline = System.currentTimeMillis() + safeTimeout * 1000L
+
+        while (
+            System.currentTimeMillis() < deadline &&
+            pollGeneration.get() == token &&
+            !Thread.currentThread().isInterrupted
+        ) {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
                     readTimeout = 8000
@@ -133,35 +244,35 @@ class IsolatedAutofillEngine(context: Context) {
                         setRequestProperty("Authorization", cfg.codeApiHeader.trim())
                     }
                 }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val match = codeRegex.find(body)
-                if (match != null) return match.value.lowercase(Locale.US)
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val match = CODE_REGEX.find(body)
+                    if (match != null) return match.value
+                } else {
+                    conn.errorStream?.close()
+                }
             } catch (_: Exception) {
                 // Keep polling until deadline; caller falls back to manual entry.
+            } finally {
+                conn?.disconnect()
             }
             try {
-                Thread.sleep(intervalMs)
+                Thread.sleep(safeInterval)
             } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
                 return null
             }
         }
         return null
     }
 
-    fun injectCodeIntoWebView(webView: WebView, code: String) {
-        val safeCode = code.replace("\\", "\\\\").replace("'", "\\'")
-        val js = """
-            (function() {
-                const el = document.querySelector('input[name*="code" i], input[type="tel"], input[inputmode="numeric"], input[autocomplete="one-time-code"]');
-                if (!el) return 'NO_CODE_INPUT';
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-                if (setter && setter.set) setter.set.call(el, '$safeCode'); else el.value = '$safeCode';
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                return 'CODE_INJECTED';
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(js, null)
+    companion object {
+        private const val PREFS_NAME = "proxybrowser_autofill_cfg"
+        private const val KEY_FIXED_PASSWORD = "fixed_password"
+        private const val KEY_CODE_API_URL = "code_api_url"
+        private const val KEY_CODE_API_HEADER = "code_api_header"
+        private const val KEY_MAX_ATTEMPTS = "max_resubmit_attempts"
+        private val CODE_REGEX = Regex("""\b\d{5,8}\b""")
     }
 }

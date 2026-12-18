@@ -33,13 +33,15 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.UUID
 
 /**
  * Vault Activity: full local account manager with:
- *  - Active Vault & Safe Trash Bin
- *  - Live 2FA TOTP generator ticking every second
- *  - Smart pipe-line parser & duplicate UID warning
- *  - Customizable export templates + TXT / CSV / Excel (.xlsx) export & share
+ *  - Active Vault, Status Filter (long-press Active tab), & Safe Trash Bin
+ *  - Live 2FA TOTP generator ticking every second using targeted payload updates
+ *  - Smart email:password:cookies & pipe-line parser + bulk import
+ *  - Customizable export templates + quick colon-copy (long-press Export) + TXT / CSV / Excel (.xlsx)
  *
  * Vault UX ideas credited with appreciation to Fares (فارس).
  */
@@ -55,13 +57,14 @@ class VaultActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var showingTrash = false
+    private var statusFilter: String? = null
     private var searchQuery = ""
     private var allAccounts: MutableList<VaultAccount> = mutableListOf()
     private var displayedAccounts: List<VaultAccount> = emptyList()
     private lateinit var adapter: VaultAdapter
 
     private var pendingExportType: ExportType = ExportType.TXT
-    private var pendingExportTemplate: ExportTemplate = ExportTemplate.FULL_PIPE
+    private var pendingExportTemplate: ExportTemplate = ExportTemplate.EMAIL_PASS_COOKIES
     private var pendingCustomTemplate: String = ""
 
     private enum class ExportType(val ext: String, val mime: String) {
@@ -80,7 +83,11 @@ class VaultActivity : AppCompatActivity() {
     private val totpTicker = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed && displayedAccounts.isNotEmpty()) {
-                adapter.notifyDataSetChanged()
+                displayedAccounts.forEachIndexed { index, acc ->
+                    if (acc.twoFactorSecret.isNotBlank() && index < adapter.itemCount) {
+                        adapter.notifyItemChanged(index, PAYLOAD_TOTP)
+                    }
+                }
             }
             uiHandler.postDelayed(this, 1000L)
         }
@@ -106,12 +113,26 @@ class VaultActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnVaultBack).setOnClickListener { finish() }
         findViewById<ImageButton>(R.id.btnVaultAdd).setOnClickListener { showAccountDialog(null) }
-        findViewById<ImageButton>(R.id.btnVaultExport).setOnClickListener { showExportDialog() }
+        val btnExport = findViewById<ImageButton>(R.id.btnVaultExport)
+        btnExport.setOnClickListener { showExportDialog() }
+        btnExport.setOnLongClickListener {
+            val lines = storage.exportColonLines(includeTrashed = false)
+            if (lines.isBlank()) {
+                toast("لا توجد حسابات نشطة للنسخ")
+            } else {
+                copyText("كل الحسابات (email:pass:cookie)", lines)
+            }
+            true
+        }
         findViewById<ImageButton>(R.id.btnVaultInfo).setOnClickListener { showInfoDialog() }
 
         btnTabActive.setOnClickListener {
             showingTrash = false
             refreshList()
+        }
+        btnTabActive.setOnLongClickListener {
+            showStatusFilterDialog()
+            true
         }
         btnTabTrash.setOnClickListener {
             showingTrash = true
@@ -122,7 +143,7 @@ class VaultActivity : AppCompatActivity() {
         etSearchVault.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                searchQuery = s?.toString()?.trim().orEmpty().lowercase()
+                searchQuery = s?.toString()?.trim().orEmpty().lowercase(Locale.US)
                 refreshList()
             }
             override fun afterTextChanged(s: Editable?) {}
@@ -150,7 +171,12 @@ class VaultActivity : AppCompatActivity() {
     private fun refreshList() {
         val activeCount = allAccounts.count { !it.isTrashed }
         val trashCount = allAccounts.count { it.isTrashed }
-        btnTabActive.text = "الحسابات ($activeCount)"
+        val filterLabel = statusFilter
+        btnTabActive.text = if (filterLabel != null) {
+            "$filterLabel ($activeCount)"
+        } else {
+            "الحسابات ($activeCount)"
+        }
         btnTabTrash.text = "سلة المهملات ($trashCount)"
 
         if (showingTrash) {
@@ -167,21 +193,65 @@ class VaultActivity : AppCompatActivity() {
             btnEmptyTrash.visibility = View.GONE
         }
 
-        val source = allAccounts.filter { it.isTrashed == showingTrash }
-        displayedAccounts = if (searchQuery.isEmpty()) {
-            source
+        val byTab = allAccounts.filter { it.isTrashed == showingTrash }
+        val byStatus = if (!showingTrash && filterLabel != null) {
+            byTab.filter { it.status == filterLabel }
         } else {
-            source.filter { acc ->
-                acc.uid.lowercase().contains(searchQuery) ||
-                    acc.name.lowercase().contains(searchQuery) ||
-                    acc.emailOrPhone.lowercase().contains(searchQuery) ||
-                    acc.note.lowercase().contains(searchQuery) ||
-                    acc.status.lowercase().contains(searchQuery)
+            byTab
+        }
+
+        displayedAccounts = if (searchQuery.isEmpty()) {
+            byStatus
+        } else {
+            byStatus.filter { acc ->
+                acc.uid.lowercase(Locale.US).contains(searchQuery) ||
+                    acc.name.lowercase(Locale.US).contains(searchQuery) ||
+                    acc.emailOrPhone.lowercase(Locale.US).contains(searchQuery) ||
+                    acc.note.lowercase(Locale.US).contains(searchQuery) ||
+                    acc.proxyUsed.lowercase(Locale.US).contains(searchQuery) ||
+                    acc.status.lowercase(Locale.US).contains(searchQuery)
             }
         }
 
         adapter.notifyDataSetChanged()
         tvVaultEmpty.visibility = if (displayedAccounts.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun showStatusFilterDialog() {
+        val options = arrayOf("كل الحالات", *VaultAccount.ALL_STATUSES.toTypedArray())
+        val checked = if (statusFilter == null) {
+            0
+        } else {
+            (VaultAccount.ALL_STATUSES.indexOf(statusFilter) + 1).coerceAtLeast(0)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("فلترة حسب الحالة")
+            .setSingleChoiceItems(options, checked) { dialog, which ->
+                statusFilter = if (which == 0) null else VaultAccount.ALL_STATUSES[which - 1]
+                showingTrash = false
+                refreshList()
+                dialog.dismiss()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showQuickStatusPicker(account: VaultAccount) {
+        val statuses = VaultAccount.ALL_STATUSES.toTypedArray()
+        val currentIdx = statuses.indexOf(account.status).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("تغيير حالة ${account.effectiveLabel}")
+            .setSingleChoiceItems(statuses, currentIdx) { dialog, which ->
+                val newStatus = statuses[which]
+                if (newStatus != account.status) {
+                    storage.addOrUpdate(account.copy(status = newStatus))
+                    reloadAndRefresh()
+                    toast("تم تحديث الحالة إلى $newStatus")
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     private fun showAccountDialog(existing: VaultAccount?) {
@@ -221,7 +291,16 @@ class VaultActivity : AppCompatActivity() {
         }
 
         btnParse.setOnClickListener {
-            val parsed = VaultStorage.parseSmartLine(etSmart.text.toString())
+            val rawSmart = etSmart.text.toString().trim()
+            if (rawSmart.isEmpty()) {
+                toast("الصق سطر صالح الأول")
+                return@setOnClickListener
+            }
+            if (rawSmart.contains('\n') && existing == null) {
+                toast("تم رصد أكثر من سطر: اضغط «استيراد سطور» لإضافتهم دفعة واحدة")
+                return@setOnClickListener
+            }
+            val parsed = VaultStorage.parseSmartLine(rawSmart)
             if (parsed == null) {
                 toast("الصق سطر صالح الأول")
                 return@setOnClickListener
@@ -235,7 +314,7 @@ class VaultActivity : AppCompatActivity() {
             toast("تم تحليل البيانات وتعبئتها")
         }
 
-        MaterialAlertDialogBuilder(this)
+        val builder = MaterialAlertDialogBuilder(this)
             .setView(view)
             .setPositiveButton("حفظ") { _, _ ->
                 val cookiesVal = etCookies.text.toString().trim()
@@ -243,7 +322,7 @@ class VaultActivity : AppCompatActivity() {
                     VaultStorage.extractUidFromCookies(cookiesVal)
                 }
                 val updated = VaultAccount(
-                    id = existing?.id ?: VaultAccount().id,
+                    id = existing?.id ?: UUID.randomUUID().toString(),
                     uid = uidVal,
                     name = etName.text.toString().trim(),
                     emailOrPhone = etEmail.text.toString().trim(),
@@ -259,13 +338,28 @@ class VaultActivity : AppCompatActivity() {
                 val isDup = storage.addOrUpdate(updated)
                 reloadAndRefresh()
                 if (isDup) {
-                    toast("تم الحفظ مع تنبيه: هذا الـ UID مكرر في الخزنة")
+                    toast("تم الحفظ مع تنبيه: هذا الحساب (UID أو الإيميل) مكرر في الخزنة")
                 } else {
                     toast("تم حفظ الحساب بنجاح")
                 }
             }
             .setNegativeButton("إلغاء", null)
-            .show()
+
+        if (existing == null) {
+            builder.setNeutralButton("استيراد سطور") { _, _ ->
+                val raw = etSmart.text.toString()
+                if (raw.isBlank()) {
+                    toast("الصق سطر أو أكثر بصيغة email:password:cookies الأول")
+                    return@setNeutralButton
+                }
+                val selectedStatus = spStatus.selectedItem?.toString() ?: VaultAccount.STATUS_ACTIVE
+                val summary = storage.importLines(raw, selectedStatus)
+                reloadAndRefresh()
+                toast("إضافة: ${summary.added} • تحديث: ${summary.updated} • تخطي: ${summary.skipped}")
+            }
+        }
+
+        builder.show()
     }
 
     private fun showExportDialog() {
@@ -295,7 +389,8 @@ class VaultActivity : AppCompatActivity() {
 
         val sampleAcc = exportList.first()
         fun updatePreview() {
-            val t = templates[spTemplate.selectedItemPosition]
+            val pos = spTemplate.selectedItemPosition.coerceIn(0, templates.lastIndex)
+            val t = templates[pos]
             etCustom.visibility = if (t == ExportTemplate.CUSTOM) View.VISIBLE else View.GONE
             tvPreview.text = "معاينة:\n" + t.format(sampleAcc, etCustom.text.toString())
         }
@@ -339,7 +434,8 @@ class VaultActivity : AppCompatActivity() {
             rbCsv.isChecked -> ExportType.CSV
             else -> ExportType.TXT
         }
-        pendingExportTemplate = templates[spTemplate.selectedItemPosition]
+        val pos = spTemplate.selectedItemPosition.coerceIn(0, templates.lastIndex)
+        pendingExportTemplate = templates[pos]
         pendingCustomTemplate = etCustom.text.toString()
         storage.selectedTemplateName = pendingExportTemplate.name
         storage.customTemplatePattern = pendingCustomTemplate
@@ -412,8 +508,10 @@ class VaultActivity : AppCompatActivity() {
             .setTitle("عن الخزنة (Vault)")
             .setMessage(
                 "• يتم حفظ الحسابات محلياً على جهازك فقط داخل مسار التطبيق دون إرسال أي بيانات لأي سيرفر خارجي.\n" +
+                    "• يدعم صيغة email:password:cookies واستيراد عدة سطور دفعة واحدة من نافذة الإضافة.\n" +
+                    "• ضغطة مطوّلة على تبويب «الحسابات» لفلترة الحالة، وعلى أيقونة التصدير لنسخ كل السطور فوراً.\n" +
                     "• مولّد كود 2FA يعمل محلياً لحظياً (RFC 6238).\n" +
-                    "• يدعم التصدير لصيغ TXT وCSV (يدعم العربية) وExcel (.xlsx).\n\n" +
+                    "• يدعم التصدير لصيغ TXT وCSV وExcel (.xlsx).\n\n" +
                     getString(R.string.fares_credit)
             )
             .setPositiveButton("تمام", null)
@@ -459,6 +557,14 @@ class VaultActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = displayedAccounts.size
 
+        override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_TOTP }) {
+                bindTotp(holder, displayedAccounts[position])
+            } else {
+                super.onBindViewHolder(holder, position, payloads)
+            }
+        }
+
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val acc = displayedAccounts[position]
             holder.tvUid.text = acc.effectiveLabel
@@ -466,11 +572,19 @@ class VaultActivity : AppCompatActivity() {
 
             val statusColor = when (acc.status) {
                 VaultAccount.STATUS_CHECKPOINT -> R.color.accent_red
-                VaultAccount.STATUS_SOLD -> R.color.accent_amber
+                VaultAccount.STATUS_SOLD, VaultAccount.STATUS_NEEDS_VERIFY -> R.color.accent_amber
                 VaultAccount.STATUS_READY -> R.color.accent_cyan
                 else -> R.color.accent_green
             }
             holder.tvStatus.setTextColor(ContextCompat.getColor(this@VaultActivity, statusColor))
+
+            if (showingTrash) {
+                holder.tvStatus.isClickable = false
+                holder.tvStatus.setOnClickListener(null)
+            } else {
+                holder.tvStatus.isClickable = true
+                holder.tvStatus.setOnClickListener { showQuickStatusPicker(acc) }
+            }
 
             val metaParts = mutableListOf<String>()
             if (acc.name.isNotBlank() && acc.uid.isNotBlank()) metaParts.add(acc.name)
@@ -486,15 +600,7 @@ class VaultActivity : AppCompatActivity() {
                 holder.tvNote.visibility = View.GONE
             }
 
-            val totp = if (acc.twoFactorSecret.isNotBlank()) TotpGenerator.generate(acc.twoFactorSecret) else null
-            if (totp != null) {
-                holder.layoutTotp.visibility = View.VISIBLE
-                holder.tvTotpCode.text = totp.formatted
-                holder.tvTotpSeconds.text = "${totp.remainingSeconds}s"
-                holder.btnCopyTotp.setOnClickListener { copyText("كود 2FA", totp.code) }
-            } else {
-                holder.layoutTotp.visibility = View.GONE
-            }
+            bindTotp(holder, acc)
 
             holder.btnCopyCookies.setOnClickListener { copyText("الكوكيز", acc.cookies) }
             holder.btnCopyLine.setOnClickListener {
@@ -509,6 +615,10 @@ class VaultActivity : AppCompatActivity() {
                 val result = Intent().apply {
                     putExtra(EXTRA_LOAD_COOKIES, acc.cookies)
                     putExtra(EXTRA_LOAD_LABEL, acc.effectiveLabel)
+                    putExtra(EXTRA_LOAD_ACCOUNT_ID, acc.id)
+                    putExtra(EXTRA_LOAD_EMAIL, acc.emailOrPhone)
+                    putExtra(EXTRA_LOAD_PASS, acc.password)
+                    putExtra(EXTRA_LOAD_2FA, acc.twoFactorSecret)
                 }
                 setResult(Activity.RESULT_OK, result)
                 finish()
@@ -543,11 +653,29 @@ class VaultActivity : AppCompatActivity() {
                 }
             }
         }
+
+        private fun bindTotp(holder: Holder, acc: VaultAccount) {
+            val totp = if (acc.twoFactorSecret.isNotBlank()) TotpGenerator.generate(acc.twoFactorSecret) else null
+            if (totp != null) {
+                holder.layoutTotp.visibility = View.VISIBLE
+                holder.tvTotpCode.text = totp.formatted
+                holder.tvTotpSeconds.text = "${totp.remainingSeconds}s"
+                holder.btnCopyTotp.setOnClickListener { copyText("كود 2FA", totp.code) }
+            } else {
+                holder.layoutTotp.visibility = View.GONE
+                holder.btnCopyTotp.setOnClickListener(null)
+            }
+        }
     }
 
     companion object {
+        private const val PAYLOAD_TOTP = "payload_totp"
         const val EXTRA_OPEN_TRASH = "extra_open_trash"
         const val EXTRA_LOAD_COOKIES = "extra_load_cookies"
         const val EXTRA_LOAD_LABEL = "extra_load_label"
+        const val EXTRA_LOAD_ACCOUNT_ID = "extra_load_account_id"
+        const val EXTRA_LOAD_EMAIL = "extra_load_email"
+        const val EXTRA_LOAD_PASS = "extra_load_pass"
+        const val EXTRA_LOAD_2FA = "extra_load_2fa"
     }
 }
