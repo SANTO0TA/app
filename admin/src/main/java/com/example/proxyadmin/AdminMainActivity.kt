@@ -712,7 +712,7 @@ class AdminMainActivity : AppCompatActivity() {
             setText(globalConfig.torBridges)
         }
 
-        layout.addView(text("رابط قائمة البروكسيات (proxies_by_country.json أو de_proxies.json):", 12f, COL_MUTED))
+        layout.addView(text("رابط قائمة البروكسيات (اتركه فارغاً لاستخدام قائمة الريبو الافتراضية):", 12f, COL_MUTED))
         layout.addView(etUrl)
         layout.addView(spacer(10))
         layout.addView(text("بروكسيات ألمانيا يدوية/احتياطية (تُجرب أولاً لـ DE):", 12f, COL_MUTED))
@@ -817,7 +817,7 @@ class AdminMainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(12), dp(16), dp(6))
         }
         val tvProxyInfo = text(
-            if (globalConfig.proxyListUrl.isNotBlank()) "جارٍ فحص الدول المتاحة في القائمة..." else "كل الدول متاحة (لم يُضف رابط JSON بعد)",
+            "جارٍ فحص الدول المتاحة في القائمة...",
             11f,
             COL_MUTED
         )
@@ -962,9 +962,9 @@ class AdminMainActivity : AppCompatActivity() {
         renderList("")
         dialog.show()
 
-        if (globalConfig.proxyListUrl.isNotBlank()) {
+        if (true) {
             bg.execute {
-                val counts = fetchProxyCountsByCountry(globalConfig.proxyListUrl)
+                val counts = fetchProxyCountsByCountry(globalConfig.proxyListUrl.trim().ifBlank { DEFAULT_PROXY_LIST_URL })
                 safeUi {
                     if (!dialog.isShowing) return@safeUi
                     if (counts != null && counts.isNotEmpty()) {
@@ -1095,6 +1095,7 @@ class AdminMainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val DEFAULT_PROXY_LIST_URL = "https://raw.githubusercontent.com/SANTO0TA/app/main/proxies_by_country.json"
         private val COL_BG = Color.parseColor("#0B1220")
         private val COL_BG_DARK = Color.parseColor("#052E16")
         private val COL_CARD = Color.parseColor("#111B2E")

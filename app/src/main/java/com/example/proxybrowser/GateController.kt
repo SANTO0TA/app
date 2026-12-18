@@ -59,6 +59,7 @@ class GateController(
     @Volatile private var statusLine: String = "جارٍ التحقق من التفعيل..."
     @Volatile private var initialHomeLoaded: Boolean = false
     @Volatile private var userPausedProxy: Boolean = false
+    @Volatile private var directReady: Boolean = false
     @Volatile private var lastSnapshot: LicenseManager.LicenseSnapshot =
         LicenseManager.LicenseSnapshot("", LicenseManager.LockReason.CHECKING, message = "جارٍ التحقق...")
 
@@ -73,8 +74,14 @@ class GateController(
     private lateinit var btnSendNote: Button
     private lateinit var btnPrimary: Button
 
-    val isTrafficAllowed: Boolean
+    val isProxyConnected: Boolean
         get() = lastSnapshot.isActive && !userPausedProxy && gateState == GateState.READY && localProxy.isRunning
+
+    val isDirectAllowed: Boolean
+        get() = lastSnapshot.isActive && userPausedProxy && directReady
+
+    val isTrafficAllowed: Boolean
+        get() = isProxyConnected || isDirectAllowed
 
     fun start() {
         buildOverlay()
@@ -89,6 +96,7 @@ class GateController(
 
     fun retry() {
         userPausedProxy = false
+        directReady = false
         if (!lastSnapshot.isActive) {
             gateState = GateState.LOCKED
             statusLine = "جارٍ إعادة التحقق من التفعيل..."
@@ -101,11 +109,34 @@ class GateController(
     }
 
     fun stopProxyByUser() {
+        if (!lastSnapshot.isActive) {
+            renderOverlay()
+            return
+        }
         userPausedProxy = true
-        lockWebViewAndProxy("تم إيقاف البروكسي بواسطتك.")
+        directReady = false
+        lastExitInfo = null
+        lastEngine = null
+        lastGlobalFingerprint = ""
         gateState = GateState.LOCKED
+        statusLine = "جارٍ إيقاف البروكسي والتحويل للاتصال المباشر..."
         renderOverlay()
         onStatusChanged()
+        proxyGate.stopAndUseDirect {
+            safeUi {
+                if (!userPausedProxy || !lastSnapshot.isActive) return@safeUi
+                directReady = true
+                statusLine = "اتصال مباشر (البروكسي متوقف)."
+                renderOverlay()
+                onStatusChanged()
+                val curUrl = try { webView.url } catch (_: Exception) { null }
+                if (!initialHomeLoaded || curUrl.isNullOrBlank() || curUrl == "about:blank") {
+                    initialHomeLoaded = true
+                    onReadyFirstTime()
+                }
+                toast("تم إيقاف البروكسي — أنت تتصفح باتصال مباشر")
+            }
+        }
     }
 
     fun renderBadge(tvProxyBadge: TextView, proxyStatusDot: View) {
@@ -175,7 +206,7 @@ class GateController(
             .setNegativeButton("إغلاق", null)
             .create()
 
-        if (isTrafficAllowed || gateState == GateState.CONNECTING) {
+        if (isProxyConnected || gateState == GateState.CONNECTING || localProxy.isRunning) {
             layout.addView(makeButton("إيقاف البروكسي", COL_RED, Color.WHITE).apply {
                 setOnClickListener {
                     dialog.dismiss()
@@ -187,9 +218,9 @@ class GateController(
 
         layout.addView(
             makeButton(
-                if (isTrafficAllowed) "إعادة الاتصال / تبديل السيرفر" else "تشغيل البروكسي",
-                if (isTrafficAllowed) COL_BTN else COL_GREEN,
-                if (isTrafficAllowed) COL_TEXT else COL_BG_DARK
+                if (isProxyConnected) "إعادة الاتصال / تبديل السيرفر" else "تشغيل البروكسي",
+                if (isProxyConnected) COL_BTN else COL_GREEN,
+                if (isProxyConnected) COL_TEXT else COL_BG_DARK
             ).apply {
                 setOnClickListener {
                     dialog.dismiss()
@@ -270,6 +301,7 @@ class GateController(
 
         if (!snapshot.isActive) {
             userPausedProxy = false
+        directReady = false
             if (prevActive || gateState != GateState.LOCKED || localProxy.isRunning) {
                 lockWebViewAndProxy(snapshot.message)
             } else {
@@ -358,6 +390,7 @@ class GateController(
 
     private fun lockWebViewAndProxy(reasonMsg: String) {
         onBeforeLock()
+        directReady = false
         initialHomeLoaded = false
         lastExitInfo = null
         lastEngine = null

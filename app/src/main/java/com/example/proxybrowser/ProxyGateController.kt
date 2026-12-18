@@ -180,6 +180,28 @@ class ProxyGateController(
         }
     }
 
+    /** Stops proxy and clears WebView ProxyOverride so user can browse directly. */
+    fun stopAndUseDirect(onCleared: () -> Unit = {}) {
+        gen.incrementAndGet()
+        activeEngine = null
+        localProxy.killActiveConnections()
+        localProxy.stop()
+        torManager.stop()
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            uiExecutor.execute {
+                try {
+                    ProxyController.getInstance().clearProxyOverride(uiExecutor) {
+                        onCleared()
+                    }
+                } catch (_: Exception) {
+                    onCleared()
+                }
+            }
+        } else {
+            uiExecutor.execute { onCleared() }
+        }
+    }
+
     fun lockAndStop() {
         gen.incrementAndGet()
         activeEngine = null
@@ -209,10 +231,11 @@ class ProxyGateController(
         targetCountry: String
     ): List<LocalAuthProxy.UpstreamConfig> {
         val result = LinkedHashSet<LocalAuthProxy.UpstreamConfig>()
-        val rawUrl = globalCfg.proxyListUrl.trim()
+        val configuredUrl = globalCfg.proxyListUrl.trim()
+        val rawUrl = configuredUrl.ifBlank { DEFAULT_PROXY_LIST_URL }
 
         // Admin manual proxies are prioritized for DE or when no remote URL is configured.
-        if (targetCountry == "DE" || rawUrl.isBlank()) {
+        if (targetCountry == "DE" || configuredUrl.isBlank()) {
             for (line in globalCfg.deProxies.lines()) {
                 LocalAuthProxy.parseProxy(line)?.let { result.add(it) }
             }
@@ -294,5 +317,9 @@ class ProxyGateController(
         } finally {
             conn?.disconnect()
         }
+    }
+
+    companion object {
+        const val DEFAULT_PROXY_LIST_URL = "https://raw.githubusercontent.com/SANTO0TA/app/main/proxies_by_country.json"
     }
 }

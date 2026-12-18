@@ -1,6 +1,13 @@
 name: Update Multi-Country Proxies
 
 on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "scripts/update_de_proxies.py"
+      - ".github/workflows/update-de-proxies.yml"
   schedule:
     - cron: "0 */4 * * *"
   workflow_dispatch:
@@ -8,16 +15,22 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: update-multi-country-proxies
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Verify multi-country HTTPS proxies
+        env:
+          ENABLE_SOCKS5: "1"
         run: python3 scripts/update_de_proxies.py
       - name: Commit proxy lists if updated
         run: |
@@ -27,5 +40,9 @@ jobs:
             for f in de_proxies.json proxies_by_country.json; do
               [ -f "$f" ] && git add -- "$f"
             done
-            git diff --cached --quiet || (git commit -m "Update verified multi-country proxy lists" && git push)
+            if ! git diff --cached --quiet; then
+              git commit -m "Update verified multi-country proxy lists"
+              git pull --rebase origin "${GITHUB_REF_NAME}"
+              git push
+            fi
           fi
