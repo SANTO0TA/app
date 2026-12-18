@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val uiExecutor: Executor by lazy { ContextCompat.getMainExecutor(this) }
     private val uiHandler = Handler(Looper.getMainLooper())
+    private lateinit var gate: GateController
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var lastSubmittedEmail: String = ""
@@ -118,15 +119,23 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
         updateBadges()
 
-        val savedProxy = storage.lastProxy
-        if (savedProxy.isNotBlank()) {
-            val parsed = LocalAuthProxy.parseProxy(savedProxy)
-            if (parsed != null) {
-                applyProxyInternal(parsed, showToast = false)
-            }
-        }
-
-        loadFacebookHome()
+        gate = GateController(
+            activity = this,
+            rootContainer = findViewById(R.id.rootContainer),
+            webView = webView,
+            localProxy = localProxy,
+            uiExecutor = uiExecutor,
+            uiHandler = uiHandler,
+            onReadyFirstTime = { loadFacebookHome() },
+            onBeforeLock = {
+                try {
+                    sessionManager.saveCurrentCookiesSnapshot(sessionManager.getActiveSessionId())
+                } catch (_: Exception) {
+                }
+            },
+            onStatusChanged = { updateBadges() }
+        )
+        gate.start()
     }
 
     private fun bindViews() {
@@ -162,6 +171,9 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString().orEmpty()
+                if (!gate.isTrafficAllowed && url != "about:blank") {
+                    return true
+                }
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     return false
                 }
@@ -188,6 +200,14 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                 }
                 sessionManager.saveCurrentCookiesSnapshot(sessionManager.getActiveSessionId())
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: android.webkit.SslErrorHandler?,
+                error: android.net.http.SslError?
+            ) {
+                handler?.cancel()
             }
         }
 
@@ -231,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnTopSessions).setOnClickListener { showSessionsDialog() }
         findViewById<ImageButton>(R.id.btnTopFacebook).setOnClickListener { loadFacebookHome() }
         findViewById<ImageButton>(R.id.btnTopAccount).setOnClickListener { captureCurrentAccountToVault() }
-        findViewById<ImageButton>(R.id.btnTopShield).setOnClickListener { showProxyDialog() }
+        findViewById<ImageButton>(R.id.btnTopShield).setOnClickListener { gate.showStatusDialog() }
         findViewById<ImageButton>(R.id.btnTopCookies).setOnClickListener { showCookiesDialog() }
         findViewById<ImageButton>(R.id.btnTopTrash).setOnClickListener { showTrashMenuDialog() }
 
@@ -252,7 +272,7 @@ class MainActivity : AppCompatActivity() {
             if (webView.canGoForward()) webView.goForward()
         }
         findViewById<ImageButton>(R.id.btnNavRefresh).setOnClickListener {
-            webView.reload()
+            if (gate.isTrafficAllowed) webView.reload() else gate.retry()
         }
     }
 
@@ -322,11 +342,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadFacebookHome() {
+        if (!gate.isTrafficAllowed) {
+            toast("الاتصال مقفول لحين التفعيل وتأكيد IP ألماني")
+            return
+        }
         val url = if (storage.desktopMode) "https://www.facebook.com/" else getString(R.string.default_fb_url)
         webView.loadUrl(url)
     }
 
     private fun navigateTo(raw: String) {
+        if (!gate.isTrafficAllowed) {
+            toast("الاتصال مقفول لحين التفعيل وتأكيد IP ألماني")
+            return
+        }
         val text = raw.trim()
         if (text.isEmpty()) return
         val url = when {
@@ -342,16 +370,14 @@ class MainActivity : AppCompatActivity() {
         val mode = if (storage.desktopMode) "PC" else "Mobile"
         tvSessionBadge.text = "الجلسة: ${session.name} ($mode)"
 
-        val activeProxy = localProxy.activeConfig
-        val dot = proxyStatusDot.background as? GradientDrawable
-        if (localProxy.isRunning && activeProxy != null) {
-            tvProxyBadge.text = "بروكسي: ${activeProxy.host}:${activeProxy.port}"
-            tvProxyBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
-            dot?.setColor(ContextCompat.getColor(this, R.color.accent_green))
+        if (::gate.isInitialized) {
+            gate.renderBadge(tvProxyBadge, proxyStatusDot)
         } else {
-            tvProxyBadge.text = "اتصال مباشر"
-            tvProxyBadge.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            dot?.setColor(ContextCompat.getColor(this, R.color.accent_amber))
+            tvProxyBadge.text = "مقفول (جارٍ التحقق)"
+            tvProxyBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
+            (proxyStatusDot.background as? GradientDrawable)?.setColor(
+                ContextCompat.getColor(this, R.color.accent_amber)
+            )
         }
     }
 
@@ -450,155 +476,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showProxyDialog() {
-        val view = layoutInflater.inflate(R.layout.dialog_proxy, null)
-        val etProxy = view.findViewById<EditText>(R.id.etProxyInput)
-        val tvResult = view.findViewById<TextView>(R.id.tvProxyCheckResult)
-        val btnConnect = view.findViewById<Button>(R.id.btnProxyConnect)
-        val btnDisable = view.findViewById<Button>(R.id.btnProxyDisable)
-        val btnTestIp = view.findViewById<Button>(R.id.btnProxyTestIp)
-        val layoutSaved = view.findViewById<LinearLayout>(R.id.layoutSavedProxies)
-
-        etProxy.setText(storage.lastProxy)
-        val active = localProxy.activeConfig
-        tvResult.text = if (localProxy.isRunning && active != null) {
-            "متصل الآن: ${active.displayText} (Local Port: ${localProxy.localPort})"
-        } else {
-            "الحالة: اتصال مباشر (بدون بروكسي)"
-        }
-
-        val saved = storage.loadSavedProxies()
-        if (saved.isEmpty()) {
-            val emptyTv = TextView(this).apply {
-                text = "لا توجد بروكسيات محفوظة بعد."
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
-                textSize = 11f
-            }
-            layoutSaved.addView(emptyTv)
-        } else {
-            saved.forEach { entry ->
-                val row = Button(this).apply {
-                    text = entry
-                    isAllCaps = false
-                    textSize = 11f
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-                    setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.btn_dark))
-                    setOnClickListener { etProxy.setText(entry) }
-                    setOnLongClickListener {
-                        storage.removeSavedProxy(entry)
-                        toast("تم حذف البروكسي من القائمة")
-                        true
-                    }
-                }
-                layoutSaved.addView(row)
-            }
-        }
-
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setView(view)
-            .setNegativeButton("إغلاق", null)
-            .create()
-
-        btnConnect.setOnClickListener {
-            val raw = etProxy.text.toString().trim()
-            val cfg = LocalAuthProxy.parseProxy(raw)
-            if (cfg == null) {
-                tvResult.text = "صيغة غير صحيحة! استخدم ip:port:user:pass أو ip:port"
-                return@setOnClickListener
-            }
-            storage.lastProxy = raw
-            storage.addSavedProxy(raw)
-            applyProxyInternal(cfg, showToast = true)
-            tvResult.text = "متصل: ${cfg.displayText} (Local Port: ${localProxy.localPort})"
-            dialog.dismiss()
-        }
-
-        btnDisable.setOnClickListener {
-            disableProxy()
-            tvResult.text = "تم إيقاف البروكسي والعودة للاتصال المباشر"
-            dialog.dismiss()
-        }
-
-        btnTestIp.setOnClickListener {
-            if (!localProxy.isRunning) {
-                tvResult.text = "فعّل البروكسي أولاً قبل الفحص."
-                return@setOnClickListener
-            }
-            tvResult.text = "جارٍ فحص IP عبر ipv4.webshare.io..."
-            bgExecutor.execute {
-                val res = localProxy.checkExitIp()
-                safeUi {
-                    res.onSuccess { (ip, ms) ->
-                        tvResult.text = "IP الخارجي: $ip  (${ms}ms)"
-                    }.onFailure { err ->
-                        tvResult.text = "فشل الفحص: ${err.message}"
-                    }
-                }
-            }
-        }
-
-        dialog.show()
+        gate.showStatusDialog()
     }
 
     private fun applyProxyInternal(config: LocalAuthProxy.UpstreamConfig, showToast: Boolean) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            if (showToast) toast("هذا الجهاز لا يدعم PROXY_OVERRIDE في WebView")
-            return
-        }
-        try {
-            val port = localProxy.start(config)
-            val proxyConfig = ProxyConfig.Builder()
-                .addProxyRule("http://127.0.0.1:$port")
-                .build()
-            ProxyController.getInstance().setProxyOverride(
-                proxyConfig,
-                uiExecutor
-            ) {
-                safeUi {
-                    updateBadges()
-                    if (showToast) toast("تم تفعيل البروكسي: ${config.host}:${config.port}")
-                }
-            }
-        } catch (e: Exception) {
-            if (showToast) toast("خطأ في تشغيل البروكسي: ${e.message}")
-        }
+        if (showToast) toast("البروكسي مقفول إجبارياً على ألمانيا")
+        gate.showStatusDialog()
     }
 
     private fun disableProxy() {
-        localProxy.stop()
-        storage.lastProxy = ""
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            ProxyController.getInstance().clearProxyOverride(uiExecutor) {
-                safeUi {
-                    updateBadges()
-                    toast("تم إيقاف البروكسي")
-                }
-            }
-        } else {
-            updateBadges()
-        }
+        toast("لا يمكن إيقاف بروكسي ألمانيا (Kill-Switch مفعّل)")
+        gate.showStatusDialog()
     }
 
     private fun quickCheckProxyIp() {
-        if (!localProxy.isRunning) {
-            toast("البروكسي غير مفعّل")
-            return
-        }
-        toast("جارٍ فحص IP البروكسي...")
-        bgExecutor.execute {
-            val res = localProxy.checkExitIp()
-            safeUi {
-                res.onSuccess { (ip, ms) ->
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle("نتيجة فحص البروكسي")
-                        .setMessage("الـ IP الخارجي: $ip\nزمن الاستجابة: ${ms}ms")
-                        .setPositiveButton("نسخ IP") { _, _ -> copyText("IP", ip) }
-                        .setNegativeButton("إغلاق", null)
-                        .show()
-                }.onFailure { err ->
-                    toast("فشل فحص البروكسي: ${err.message}")
-                }
-            }
-        }
+        gate.runQuickExitCheck()
     }
 
     private fun showCookiesDialog() {
@@ -804,6 +696,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         sessionManager.saveCurrentCookiesSnapshot(sessionManager.getActiveSessionId())
+        if (::gate.isInitialized) gate.destroy()
         localProxy.stop()
         bgExecutor.shutdownNow()
         webView.destroy()
