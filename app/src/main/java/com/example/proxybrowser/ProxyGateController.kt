@@ -10,13 +10,15 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Coordinates fail-closed German egress for Mode 1 (DE proxy list) and Mode 3 (Tor DE).
- * Never calls clearProxyOverride on shutdown so WebView cannot leak a direct connection.
+ * Coordinates fail-closed country-verified egress for Mode 1 (multi-country proxy list)
+ * and Mode 3 (Tor ExitNodes). Never calls clearProxyOverride on shutdown so WebView
+ * cannot leak a direct connection.
  */
 class ProxyGateController(
     context: Context,
@@ -46,12 +48,13 @@ class ProxyGateController(
             onFailed("هذا الجهاز لا يدعم PROXY_OVERRIDE في WebView — تم حظر التصفح لحماية الـ IP.")
             return
         }
-        val cc = targetCountry.trim().uppercase().takeIf { it.length == 2 } ?: "DE"
+        val cc = targetCountry.trim().uppercase(Locale.ROOT)
+            .takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } } ?: "DE"
         val myGen = gen.incrementAndGet()
         worker.execute {
             when (engine) {
                 Engine.PROXY_LIST -> activateProxyList(myGen, globalCfg, cc, onStatus, onReady, onFailed)
-                Engine.TOR_DE -> activateTorDe(myGen, globalCfg, cc, onStatus, onReady, onFailed)
+                Engine.TOR_DE -> activateTor(myGen, globalCfg, cc, onStatus, onReady, onFailed)
             }
         }
     }
@@ -67,6 +70,7 @@ class ProxyGateController(
         torManager.stop()
         if (myGen != gen.get()) return
         onStatus("جارٍ تحميل قائمة بروكسيات الدولة ($targetCountry)...")
+
         val candidates = collectCandidates(globalCfg, targetCountry)
         if (myGen != gen.get()) return
         if (candidates.isEmpty()) {
@@ -74,7 +78,7 @@ class ProxyGateController(
             return
         }
 
-        val maxChecks = candidates.size.coerceAtMost(12)
+        val maxChecks = candidates.size.coerceAtMost(20)
         val probePort = if (localProxy.isRunning) {
             localProxy.updatePool(listOf(candidates[0]), dropActiveConnections = true)
             localProxy.localPort
@@ -91,8 +95,7 @@ class ProxyGateController(
             val cfg = candidates[i]
             onStatus("جارٍ فحص بروكسي $targetCountry ${i + 1}/$maxChecks (${cfg.host})...")
             localProxy.updatePool(listOf(cfg), dropActiveConnections = true)
-            val infoRes = localProxy.checkExitInfo(timeoutMs = 10_000)
-            val info = infoRes.getOrNull()
+            val info = localProxy.checkExitInfo(timeoutMs = 10_000).getOrNull()
             if (info != null && info.countryCode.equals(targetCountry, ignoreCase = true)) {
                 val ordered = listOf(cfg) + candidates.filter { it != cfg }
                 localProxy.updatePool(ordered, dropActiveConnections = false)
@@ -111,7 +114,7 @@ class ProxyGateController(
         onFailed("لم ينجح أي بروكسي للدولة ($targetCountry) — تم قفل الاتصال (Kill-Switch).")
     }
 
-    private fun activateTorDe(
+    private fun activateTor(
         myGen: Int,
         globalCfg: LicenseManager.GlobalConfig,
         targetCountry: String,
@@ -122,7 +125,9 @@ class ProxyGateController(
         localProxy.killActiveConnections()
         onStatus("جارٍ تشغيل Tor وإجبار الخروج من ($targetCountry)...")
         val torRes = torManager.start(globalCfg.torBridges, targetCountry) { pct, _ ->
-            if (myGen == gen.get()) onStatus("تشغيل شبكة Tor ($targetCountry): $pct%")
+            if (myGen == gen.get()) {
+                onStatus("تشغيل شبكة Tor ($targetCountry): $pct%")
+            }
         }
         if (myGen != gen.get()) {
             torManager.stop()
@@ -162,7 +167,9 @@ class ProxyGateController(
             return
         }
         if (!info.countryCode.equals(targetCountry, ignoreCase = true)) {
-            torManager.stop(); localProxy.stop(); activeEngine = null
+            torManager.stop()
+            localProxy.stop()
+            activeEngine = null
             onFailed("تم رفض الاتصال لأن الدولة الناتجة (${info.countryCode}) ليست $targetCountry.")
             return
         }
@@ -197,28 +204,95 @@ class ProxyGateController(
         }
     }
 
-    private fun collectCandidates(globalCfg: LicenseManager.GlobalConfig, targetCountry: String): List<LocalAuthProxy.UpstreamConfig> {
+    private fun collectCandidates(
+        globalCfg: LicenseManager.GlobalConfig,
+        targetCountry: String
+    ): List<LocalAuthProxy.UpstreamConfig> {
         val result = LinkedHashSet<LocalAuthProxy.UpstreamConfig>()
-        val url = globalCfg.proxyListUrl.trim()
-        if (url.startsWith("https://") || url.startsWith("http://")) {
-            try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 10_000; readTimeout = 10_000 }
-                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-                conn.disconnect()
-                val trimmed = body.trim()
-                if (trimmed.startsWith("{")) {
-                    val obj = JSONObject(trimmed)
-                    val cArr = obj.optJSONObject("countries")?.optJSONArray(targetCountry) ?: obj.optJSONArray("proxies")
-                    if (cArr != null) for (i in 0 until cArr.length()) LocalAuthProxy.parseProxy(cArr.optString(i))?.let { result.add(it) }
-                } else if (trimmed.startsWith("[")) {
-                    val arr = JSONArray(trimmed)
-                    for (i in 0 until arr.length()) LocalAuthProxy.parseProxy(arr.optString(i))?.let { result.add(it) }
-                } else {
-                    for (line in trimmed.lines()) LocalAuthProxy.parseProxy(line)?.let { result.add(it) }
-                }
-            } catch (_: IOException) {}
+        val rawUrl = globalCfg.proxyListUrl.trim()
+
+        // Admin manual proxies are prioritized for DE or when no remote URL is configured.
+        if (targetCountry == "DE" || rawUrl.isBlank()) {
+            for (line in globalCfg.deProxies.lines()) {
+                LocalAuthProxy.parseProxy(line)?.let { result.add(it) }
+            }
         }
-        if (result.isEmpty()) for (line in globalCfg.deProxies.lines()) LocalAuthProxy.parseProxy(line)?.let { result.add(it) }
+
+        val urlsToTry = buildList {
+            if (rawUrl.startsWith("https://") || rawUrl.startsWith("http://")) {
+                val basePart = rawUrl.substringBefore("?")
+                val queryPart = if (rawUrl.contains("?")) "?" + rawUrl.substringAfter("?") else ""
+                if (basePart.endsWith("/de_proxies.json", ignoreCase = true)) {
+                    val multiUrl = basePart.substring(0, basePart.length - "de_proxies.json".length) +
+                        "proxies_by_country.json" + queryPart
+                    add(multiUrl)
+                }
+                add(rawUrl)
+            }
+        }.distinct()
+
+        for (url in urlsToTry) {
+            val fetchedBody = fetchUrlText(url) ?: continue
+            val trimmed = fetchedBody.trim()
+            if (trimmed.isEmpty()) continue
+            try {
+                when {
+                    trimmed.startsWith("{") -> {
+                        val obj = JSONObject(trimmed)
+                        if (obj.has("countries")) {
+                            val cArr = obj.optJSONObject("countries")?.optJSONArray(targetCountry)
+                            if (cArr != null) {
+                                for (i in 0 until cArr.length()) {
+                                    LocalAuthProxy.parseProxy(cArr.optString(i))?.let { result.add(it) }
+                                }
+                            }
+                            // Stop after authoritative multi-country JSON so we never fall back to DE-only proxies.
+                            break
+                        } else if (targetCountry == "DE") {
+                            val pArr = obj.optJSONArray("proxies")
+                            if (pArr != null) {
+                                for (i in 0 until pArr.length()) {
+                                    LocalAuthProxy.parseProxy(pArr.optString(i))?.let { result.add(it) }
+                                }
+                            }
+                            break
+                        }
+                    }
+                    trimmed.startsWith("[") -> {
+                        val arr = JSONArray(trimmed)
+                        for (i in 0 until arr.length()) {
+                            LocalAuthProxy.parseProxy(arr.optString(i))?.let { result.add(it) }
+                        }
+                        break
+                    }
+                    else -> {
+                        for (line in trimmed.lines()) {
+                            LocalAuthProxy.parseProxy(line)?.let { result.add(it) }
+                        }
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
         return result.toList()
+    }
+
+    private fun fetchUrlText(url: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                setRequestProperty("Accept", "application/json, text/plain")
+                setRequestProperty("User-Agent", "ProxyBrowser/1.0")
+            }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        } catch (_: IOException) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 }

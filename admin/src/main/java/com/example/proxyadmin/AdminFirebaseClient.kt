@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class UserRecord(
@@ -190,7 +191,7 @@ class AdminFirebaseClient(private val context: Context) {
                     createdAt = obj.optLong("createdAt", 0L),
                     lastSeen = obj.optLong("lastSeen", 0L),
                     appVersion = jStr(obj, "appVersion"),
-                    countryCode = jStr(obj, "countryCode").uppercase()
+                    countryCode = sanitizeCountryCode(jStr(obj, "countryCode")) ?: ""
                 )
             )
         }
@@ -218,7 +219,7 @@ class AdminFirebaseClient(private val context: Context) {
                     proxyListUrl = jStr(json, "proxyListUrl"),
                     deProxies = jStr(json, "deProxies"),
                     torBridges = jStr(json, "torBridges"),
-                    countryCode = jStr(json, "countryCode").uppercase().ifBlank { "DE" }
+                    countryCode = sanitizeCountryCode(jStr(json, "countryCode")) ?: "DE"
                 )
             )
         } catch (e: Exception) {
@@ -245,17 +246,26 @@ class AdminFirebaseClient(private val context: Context) {
     }
 
     fun bulkPatchCountries(deviceIds: Collection<String>, countryCode: String?): Result<Unit> {
-    val token = ensureValidToken().getOrElse { return Result.failure(it) }
-    return try {
-        val json = JSONObject()
-        val value: Any = countryCode?.trim()?.uppercase()?.takeIf { it.length == 2 } ?: JSONObject.NULL
-        for (id in deviceIds) json.put("$id/countryCode", value)
-        val (code, body) = rtdbRequest("PATCH", "/users.json", token, json.toString())
-        if (code !in 200..299) return Result.failure(IOException("فشل التعديل الجماعي ($code): $body"))
-        Result.success(Unit)
-    } catch (e: Exception) { Result.failure(e) }
-}
-fun deleteUser(deviceId: String): Result<Unit> {
+        val cleanIds = deviceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return Result.success(Unit)
+        val token = ensureValidToken().getOrElse { return Result.failure(it) }
+        return try {
+            val json = JSONObject()
+            val value: Any = countryCode?.let { sanitizeCountryCode(it) } ?: JSONObject.NULL
+            for (id in cleanIds) {
+                json.put("$id/countryCode", value)
+            }
+            val (code, body) = rtdbRequest("PATCH", "/users.json", token, json.toString())
+            if (code !in 200..299) {
+                return Result.failure(IOException("فشل التعديل الجماعي ($code): $body"))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun deleteUser(deviceId: String): Result<Unit> {
         val token = ensureValidToken().getOrElse { return Result.failure(it) }
         return try {
             val encId = URLEncoder.encode(deviceId, "UTF-8")
@@ -272,12 +282,13 @@ fun deleteUser(deviceId: String): Result<Unit> {
     fun saveGlobalConfig(cfg: GlobalConfig): Result<Unit> {
         val token = ensureValidToken().getOrElse { return Result.failure(it) }
         return try {
+            val cc = sanitizeCountryCode(cfg.countryCode) ?: "DE"
             val json = JSONObject()
                 .put("globalStop", cfg.globalStop)
                 .put("proxyListUrl", cfg.proxyListUrl.trim())
                 .put("deProxies", cfg.deProxies.trim())
                 .put("torBridges", cfg.torBridges.trim())
-                .put("countryCode", cfg.countryCode.trim().uppercase().ifBlank { "DE" })
+                .put("countryCode", cc)
                 .toString()
             val (code, body) = rtdbRequest("PUT", "/config/global.json", token, json)
             if (code !in 200..299) {
@@ -431,5 +442,10 @@ fun deleteUser(deviceId: String): Result<Unit> {
         const val MODE_PROXY_LIST = "PROXY_LIST"
         const val MODE_TOR_DE = "TOR_DE"
         const val MODE_USER_CHOICE = "USER_CHOICE"
+
+        fun sanitizeCountryCode(raw: String): String? {
+            val clean = raw.trim().uppercase(Locale.ROOT)
+            return if (clean.length == 2 && clean.all { it in 'A'..'Z' }) clean else null
+        }
     }
 }

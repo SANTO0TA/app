@@ -1,4 +1,4 @@
-name: Update German Proxies
+name: Update Multi-Country Proxies
 
 on:
   schedule:
@@ -11,18 +11,21 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Verify German HTTPS proxies
+      - name: Verify multi-country HTTPS proxies
         run: python3 scripts/update_de_proxies.py
       - name: Commit proxy lists if updated
         run: |
           if [ -f de_proxies.json ] || [ -f proxies_by_country.json ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add -A de_proxies.json proxies_by_country.json
+            for f in de_proxies.json proxies_by_country.json; do
+              [ -f "$f" ] && git add -- "$f"
+            done
             git diff --cached --quiet || (git commit -m "Update verified multi-country proxy lists" && git push)
           fi

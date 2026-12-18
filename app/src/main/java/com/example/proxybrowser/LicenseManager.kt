@@ -12,6 +12,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -24,9 +25,9 @@ class LicenseManager(
 ) {
 
     enum class AccessMode(val key: String, val labelAr: String) {
-        PROXY_LIST("PROXY_LIST", "بروكسي ألمانيا (1)"),
-        TOR_DE("TOR_DE", "Tor ألمانيا (3)"),
-        USER_CHOICE("USER_CHOICE", "اختيار حر (1 / 3)");
+        PROXY_LIST("PROXY_LIST", "بروكسي (وضع 1)"),
+        TOR_DE("TOR_DE", "Tor (وضع 3)"),
+        USER_CHOICE("USER_CHOICE", "مُدار من الإدارة (بروكسي)");
 
         companion object {
             fun fromKey(raw: String): AccessMode {
@@ -68,9 +69,10 @@ class LicenseManager(
     ) {
         val isActive: Boolean
             get() = reason == LockReason.ACTIVE
+
         val effectiveCountryCode: String
-            get() = countryCode.trim().uppercase().takeIf { it.length == 2 }
-                ?: globalConfig.countryCode.trim().uppercase().takeIf { it.length == 2 }
+            get() = sanitizeCountryCode(countryCode)
+                ?: sanitizeCountryCode(globalConfig.countryCode)
                 ?: "DE"
     }
 
@@ -87,14 +89,20 @@ class LicenseManager(
     @Volatile private var tokenExpiresAtMs: Long = prefs.getLong("expires_at", 0L)
     @Volatile private var serverTimeOffsetMs: Long = 0L
     @Volatile private var consecutiveFailures: Int = 0
-    @Volatile private var lastSnapshot = LicenseSnapshot(deviceId, LockReason.CHECKING, message = "جارٍ التحقق من التفعيل...")
+    @Volatile private var lastSnapshot = LicenseSnapshot(
+        deviceId,
+        LockReason.CHECKING,
+        message = "جارٍ التحقق من التفعيل..."
+    )
     @Volatile private var currentGlobal = GlobalConfig()
     @Volatile private var registered = false
 
     private val running = AtomicBoolean(false)
     private var scheduler: ScheduledExecutorService? = null
-    @Volatile private var sseConn: HttpURLConnection? = null
-    @Volatile private var sseThread: Thread? = null
+    @Volatile private var userSseConn: HttpURLConnection? = null
+    @Volatile private var globalSseConn: HttpURLConnection? = null
+    @Volatile private var userSseThread: Thread? = null
+    @Volatile private var globalSseThread: Thread? = null
 
     fun currentSnapshot(): LicenseSnapshot = lastSnapshot
 
@@ -116,7 +124,7 @@ class LicenseManager(
         scheduler = exec
         exec.execute {
             refreshStateOnce(sendHeartbeat = true)
-            startSseWatch()
+            startSseWatches()
         }
         exec.scheduleWithFixedDelay({
             if (running.get()) refreshStateOnce(sendHeartbeat = true)
@@ -155,10 +163,14 @@ class LicenseManager(
 
     fun stop() {
         running.set(false)
-        try { sseConn?.disconnect() } catch (_: Exception) {}
-        sseConn = null
-        sseThread?.interrupt()
-        sseThread = null
+        try { userSseConn?.disconnect() } catch (_: Exception) {}
+        try { globalSseConn?.disconnect() } catch (_: Exception) {}
+        userSseConn = null
+        globalSseConn = null
+        userSseThread?.interrupt()
+        globalSseThread?.interrupt()
+        userSseThread = null
+        globalSseThread = null
         scheduler?.shutdownNow()
         scheduler = null
     }
@@ -182,7 +194,7 @@ class LicenseManager(
                     proxyListUrl = jStr(g, "proxyListUrl"),
                     deProxies = jStr(g, "deProxies"),
                     torBridges = jStr(g, "torBridges"),
-                    countryCode = jStr(g, "countryCode").uppercase().ifBlank { "DE" }
+                    countryCode = sanitizeCountryCode(jStr(g, "countryCode")) ?: "DE"
                 )
             }
 
@@ -268,15 +280,30 @@ class LicenseManager(
         val label = jStr(obj, "label")
         val note = jStr(obj, "note")
         val expiresAt = obj.optLong("expiresAt", 0L)
-        val userCountry = jStr(obj, "countryCode").uppercase()
+        val userCountry = sanitizeCountryCode(jStr(obj, "countryCode")) ?: ""
         val now = serverNowMs()
 
         val snapshot = when {
-            currentGlobal.globalStop -> LicenseSnapshot(deviceId, LockReason.GLOBAL_STOP, mode, label, note, expiresAt, userCountry, currentGlobal, "تم إيقاف التطبيق مؤقتاً من الإدارة.")
-            !enabled && label.isBlank() -> LicenseSnapshot(deviceId, LockReason.PENDING, mode, label, note, expiresAt, userCountry, currentGlobal, "جهازك مسجّل وبانتظار التفعيل.")
-            !enabled -> LicenseSnapshot(deviceId, LockReason.DISABLED, mode, label, note, expiresAt, userCountry, currentGlobal, "تم إلغاء تفعيل هذا الجهاز.")
-            expiresAt > 0L && now > expiresAt -> LicenseSnapshot(deviceId, LockReason.EXPIRED, mode, label, note, expiresAt, userCountry, currentGlobal, "انتهت مدة تفعيل هذا الجهاز.")
-            else -> LicenseSnapshot(deviceId, LockReason.ACTIVE, mode, label, note, expiresAt, userCountry, currentGlobal, "مفعّل")
+            currentGlobal.globalStop -> LicenseSnapshot(
+                deviceId, LockReason.GLOBAL_STOP, mode, label, note, expiresAt, userCountry, currentGlobal,
+                "تم إيقاف التطبيق مؤقتاً من الإدارة."
+            )
+            !enabled && label.isBlank() -> LicenseSnapshot(
+                deviceId, LockReason.PENDING, mode, label, note, expiresAt, userCountry, currentGlobal,
+                "جهازك مسجّل وبانتظار التفعيل."
+            )
+            !enabled -> LicenseSnapshot(
+                deviceId, LockReason.DISABLED, mode, label, note, expiresAt, userCountry, currentGlobal,
+                "تم إلغاء تفعيل هذا الجهاز."
+            )
+            expiresAt > 0L && now > expiresAt -> LicenseSnapshot(
+                deviceId, LockReason.EXPIRED, mode, label, note, expiresAt, userCountry, currentGlobal,
+                "انتهت مدة تفعيل هذا الجهاز."
+            )
+            else -> LicenseSnapshot(
+                deviceId, LockReason.ACTIVE, mode, label, note, expiresAt, userCountry, currentGlobal,
+                "مفعّل"
+            )
         }
         emit(snapshot)
     }
@@ -295,9 +322,19 @@ class LicenseManager(
         }
     }
 
-    private fun startSseWatch() {
-        sseThread?.interrupt()
-        sseThread = Thread {
+    private fun startSseWatches() {
+        val encId = URLEncoder.encode(deviceId, "UTF-8")
+        userSseThread?.interrupt()
+        globalSseThread?.interrupt()
+        userSseThread = startSseStream("/users/$encId.json") { conn -> userSseConn = conn }
+        globalSseThread = startSseStream("/config/global.json") { conn -> globalSseConn = conn }
+    }
+
+    private fun startSseStream(
+        path: String,
+        setConn: (HttpURLConnection?) -> Unit
+    ): Thread {
+        return Thread {
             while (running.get()) {
                 val token = ensureAuth().getOrNull()
                 if (token == null) {
@@ -306,8 +343,7 @@ class LicenseManager(
                 }
                 var activeConn: HttpURLConnection? = null
                 try {
-                    val encId = URLEncoder.encode(deviceId, "UTF-8")
-                    var target = "$dbUrl/users/$encId.json?auth=${URLEncoder.encode(token, "UTF-8")}"
+                    var target = "$dbUrl$path?auth=${URLEncoder.encode(token, "UTF-8")}"
                     var hops = 0
                     while (hops < 3) {
                         val c = (URL(target).openConnection() as HttpURLConnection).apply {
@@ -329,12 +365,17 @@ class LicenseManager(
                         activeConn = c
                         break
                     }
-                    sseConn = activeConn
+                    setConn(activeConn)
                     if (activeConn == null || activeConn.responseCode != 200) {
+                        if (activeConn?.responseCode == 401) {
+                            ensureAuth(forceRefresh = true)
+                        }
                         try { Thread.sleep(5_000) } catch (_: InterruptedException) { break }
                         continue
                     }
-                    if (activeConn.date > 0L) serverTimeOffsetMs = activeConn.date - System.currentTimeMillis()
+                    if (activeConn.date > 0L) {
+                        serverTimeOffsetMs = activeConn.date - System.currentTimeMillis()
+                    }
                     val reader = BufferedReader(InputStreamReader(activeConn.inputStream, StandardCharsets.UTF_8))
                     var eventName = ""
                     var first = true
@@ -362,7 +403,7 @@ class LicenseManager(
                     }
                 } finally {
                     try { activeConn?.disconnect() } catch (_: Exception) {}
-                    if (sseConn === activeConn) sseConn = null
+                    setConn(null)
                 }
             }
         }.apply {
@@ -503,5 +544,12 @@ class LicenseManager(
     private fun emit(snapshot: LicenseSnapshot) {
         lastSnapshot = snapshot
         listener(snapshot)
+    }
+
+    companion object {
+        fun sanitizeCountryCode(raw: String): String? {
+            val clean = raw.trim().uppercase(Locale.ROOT)
+            return if (clean.length == 2 && clean.all { it in 'A'..'Z' }) clean else null
+        }
     }
 }

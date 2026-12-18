@@ -3,6 +3,7 @@ package com.example.proxyadmin
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,7 +18,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -26,6 +26,10 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,12 +42,12 @@ class AdminMainActivity : AppCompatActivity() {
     private val ui = Handler(Looper.getMainLooper())
 
     private var allUsers: List<UserRecord> = emptyList()
+    private var lastFilteredIds: List<String> = emptyList()
     private var globalConfig = GlobalConfig()
     private var currentFilter = Filter.ALL
     private var searchQuery = ""
     private var reloadScheduled = false
-    private val selectedDevices = LinkedHashSet<String>()
-    private val favPrefs by lazy { getSharedPreferences("admin_country_favs", Context.MODE_PRIVATE) }
+
     private val selectedDevices = LinkedHashSet<String>()
     private val favPrefs by lazy { getSharedPreferences("admin_country_favs", Context.MODE_PRIVATE) }
 
@@ -51,8 +55,12 @@ class AdminMainActivity : AppCompatActivity() {
     private var listContainer: LinearLayout? = null
     private var tvStats: TextView? = null
     private var btnGlobalStop: Button? = null
+    private var btnGlobalCountry: Button? = null
+    private var btnBulkCountry: Button? = null
+    private var btnSelectAll: Button? = null
 
     private enum class Filter { ALL, PENDING, ACTIVE, DISABLED }
+    private enum class PickerTab { ALL, FAVS, AVAILABLE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,7 +99,7 @@ class AdminMainActivity : AppCompatActivity() {
         val title = text("ProxyAdmin", 26f, COL_GREEN, bold = true).apply {
             gravity = Gravity.CENTER
         }
-        val subtitle = text("لوحة التحكم في تفعيل أجهزة ProxyBrowser", 13f, COL_MUTED).apply {
+        val subtitle = text("لوحة التحكم في تفعيل أجهزة ودول ProxyBrowser", 13f, COL_MUTED).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(4), 0, dp(20))
         }
@@ -171,7 +179,7 @@ class AdminMainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(text("ProxyAdmin Control", 18f, COL_TEXT, bold = true))
-        tvStats = text("جارٍ التحميل...", 12f, COL_MUTED)
+        tvStats = text("جارٍ التحميل...", 11.5f, COL_MUTED)
         titleCol.addView(tvStats)
         topRow.addView(titleCol)
 
@@ -179,6 +187,7 @@ class AdminMainActivity : AppCompatActivity() {
             setOnClickListener { reloadAll() }
         }
         val btnSettings = smallBtn("إعدادات", COL_BLUE).apply {
+            setTextColor(COL_BG_DARK)
             setOnClickListener { showGlobalSettingsDialog() }
         }
         val btnMore = smallBtn("UID", COL_BTN).apply {
@@ -198,38 +207,79 @@ class AdminMainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         btnGlobalStop = styledBtn("إيقاف شامل للجميع: مغلق", COL_BTN, COL_TEXT).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
-            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+            textSize = 11.5f
             setOnClickListener { toggleGlobalStop() }
         }
         controlRow.addView(btnGlobalStop)
         header.addView(controlRow)
+
         header.addView(spacer(6))
-        val countryRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        countryRow.addView(styledBtn("الدولة العامة", COL_BLUE, COL_BG_DARK).apply {
-            textSize = 11.5f; layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
+
+        // Multi-country global + bulk controls
+        val countryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btnGlobalCountry = styledBtn("العام: ${globalConfig.countryCode}", COL_BLUE, COL_BG_DARK).apply {
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(3) }
             setOnClickListener {
-                showCountryPickerDialog("اختيار الدولة العامة للكل", false) { cc ->
+                showCountryPickerDialog("اختيار الدولة العامة للجميع", allowResetGlobal = false) { cc ->
                     val updated = globalConfig.copy(countryCode = cc ?: "DE")
-                    bg.execute { val res = client.saveGlobalConfig(updated); safeUi { res.onSuccess { globalConfig = updated; toast("الدولة العامة: ${updated.countryCode}"); renderUsers() }.onFailure { toast(it.message ?: "فشل") } } }
+                    bg.execute {
+                        val res = client.saveGlobalConfig(updated)
+                        safeUi {
+                            res.onSuccess {
+                                globalConfig = updated
+                                updateCountryButtons()
+                                toast("تم تعيين الدولة العامة: ${updated.countryCode}")
+                                renderUsers()
+                            }.onFailure { toast(it.message ?: "فشل الحفظ") }
+                        }
+                    }
                 }
             }
-        })
-        countryRow.addView(styledBtn("تعيين دولة للمحددين", COL_AMBER, COL_BG_DARK).apply {
-            textSize = 11.5f; layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginStart = dp(4) }
+        }
+        btnBulkCountry = styledBtn("للمحددين (0)", COL_AMBER, COL_BG_DARK).apply {
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                marginStart = dp(3)
+                marginEnd = dp(3)
+            }
             setOnClickListener {
-                if (selectedDevices.isEmpty()) { toast("علّم على مستخدم واحد أو أكثر أولاً"); return@setOnClickListener }
-                showCountryPickerDialog("تعيين دولة لـ (${selectedDevices.size}) مستخدم", true) { cc ->
-                    val ids = selectedDevices.toList()
-                    bg.execute { val res = client.bulkPatchCountries(ids, cc); safeUi { res.onSuccess { selectedDevices.clear(); toast(if (cc == null) "تم الإرجاع للعام" else "تم التعيين: $cc"); reloadAll(quiet = true) }.onFailure { toast(it.message ?: "فشل") } } }
+                if (selectedDevices.isEmpty()) {
+                    toast("علّم على مستخدم واحد أو أكثر أولاً")
+                    return@setOnClickListener
+                }
+                val ids = selectedDevices.toList()
+                showCountryPickerDialog("تعيين دولة لـ (${ids.size}) مستخدم", allowResetGlobal = true) { cc ->
+                    bg.execute {
+                        val res = client.bulkPatchCountries(ids, cc)
+                        safeUi {
+                            res.onSuccess {
+                                selectedDevices.clear()
+                                updateCountryButtons()
+                                toast(if (cc == null) "تم إرجاع المحددين للدولة العامة" else "تم تعيين الدولة ($cc) للمحددين")
+                                reloadAll(quiet = true)
+                            }.onFailure { toast(it.message ?: "فشل التعديل الجماعي") }
+                        }
+                    }
                 }
             }
-        })
+        }
+        btnSelectAll = smallBtn("تحديد الكل", COL_BTN).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
+            setOnClickListener { toggleSelectAllFiltered() }
+        }
+        countryRow.addView(btnGlobalCountry)
+        countryRow.addView(btnBulkCountry)
+        countryRow.addView(btnSelectAll)
         header.addView(countryRow)
 
         header.addView(spacer(8))
 
-        val etSearch = styledInput("ابحث بالـ ID أو الاسم أو الملاحظة...", InputType.TYPE_CLASS_TEXT)
+        val etSearch = styledInput("ابحث بالـ ID أو الاسم أو الدولة أو الملاحظة...", InputType.TYPE_CLASS_TEXT)
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -295,6 +345,7 @@ class AdminMainActivity : AppCompatActivity() {
         scroll.addView(listContainer)
         rootContainer.addView(scroll)
 
+        updateCountryButtons()
         reloadAll()
         client.startLiveWatch {
             safeUi { scheduleReload() }
@@ -318,9 +369,12 @@ class AdminMainActivity : AppCompatActivity() {
                 cfgRes.onSuccess {
                     globalConfig = it
                     updateGlobalStopButton()
+                    updateCountryButtons()
                 }
                 usersRes.onSuccess {
                     allUsers = it
+                    val validIds = it.mapTo(HashSet()) { u -> u.deviceId }
+                    selectedDevices.retainAll(validIds)
                     renderUsers()
                 }.onFailure { err ->
                     if (!quiet) toast(err.message ?: "خطأ في التحديث")
@@ -340,6 +394,24 @@ class AdminMainActivity : AppCompatActivity() {
             btn.background = rounded(COL_BTN, 10)
             btn.setTextColor(COL_TEXT)
         }
+    }
+
+    private fun updateCountryButtons() {
+        btnGlobalCountry?.text = "العام: ${globalConfig.countryCode}"
+        btnBulkCountry?.text = "للمحددين (${selectedDevices.size})"
+        val allVisibleSelected = lastFilteredIds.isNotEmpty() && lastFilteredIds.all { selectedDevices.contains(it) }
+        btnSelectAll?.text = if (allVisibleSelected) "إلغاء الكل" else "تحديد الكل"
+    }
+
+    private fun toggleSelectAllFiltered() {
+        if (lastFilteredIds.isEmpty()) return
+        val allSelected = lastFilteredIds.all { selectedDevices.contains(it) }
+        if (allSelected) {
+            selectedDevices.removeAll(lastFilteredIds.toSet())
+        } else {
+            selectedDevices.addAll(lastFilteredIds)
+        }
+        renderUsers()
     }
 
     private fun toggleGlobalStop() {
@@ -371,7 +443,7 @@ class AdminMainActivity : AppCompatActivity() {
 
         val activeCount = allUsers.count { it.enabled }
         val pendingCount = allUsers.count { !it.enabled && it.label.isBlank() }
-        tvStats?.text = "الكل: ${allUsers.size} | مفعّل: $activeCount | العام: ${globalConfig.countryCode}"
+        tvStats?.text = "الكل: ${allUsers.size} | مفعّل: $activeCount | جديد: $pendingCount | العام: ${globalConfig.countryCode}"
 
         val filtered = allUsers.filter { u ->
             val matchFilter = when (currentFilter) {
@@ -380,12 +452,17 @@ class AdminMainActivity : AppCompatActivity() {
                 Filter.DISABLED -> !u.enabled
                 Filter.PENDING -> !u.enabled && u.label.isBlank()
             }
+            val effCountry = u.countryCode.ifBlank { globalConfig.countryCode }.lowercase(Locale.ROOT)
             val matchSearch = searchQuery.isEmpty() ||
                 u.deviceId.lowercase(Locale.ROOT).contains(searchQuery) ||
                 u.label.lowercase(Locale.ROOT).contains(searchQuery) ||
-                u.note.lowercase(Locale.ROOT).contains(searchQuery)
+                u.note.lowercase(Locale.ROOT).contains(searchQuery) ||
+                effCountry.contains(searchQuery)
             matchFilter && matchSearch
         }
+
+        lastFilteredIds = filtered.map { it.deviceId }
+        updateCountryButtons()
 
         if (filtered.isEmpty()) {
             container.addView(
@@ -418,21 +495,32 @@ class AdminMainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+
+        val cbSelect = CheckBox(this).apply {
+            isChecked = selectedDevices.contains(u.deviceId)
+            buttonTintList = ColorStateList.valueOf(COL_GREEN)
+            setOnCheckedChangeListener { _, checked ->
+                if (checked) selectedDevices.add(u.deviceId) else selectedDevices.remove(u.deviceId)
+                updateCountryButtons()
+            }
+        }
+        head.addView(cbSelect)
+
         val infoCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val cbSelect = CheckBox(this).apply { isChecked = selectedDevices.contains(u.deviceId); setOnCheckedChangeListener { _, c -> if (c) selectedDevices.add(u.deviceId) else selectedDevices.remove(u.deviceId) } }
-        head.addView(cbSelect)
-        val cBadge = if (u.countryCode.isNotBlank()) " [${u.countryCode}]" else " [عام:${globalConfig.countryCode}]"
-        infoCol.addView(text((if (u.label.isNotBlank()) "${u.label} • ${u.deviceId}" else u.deviceId) + cBadge, 13.5f, COL_TEXT, bold = true))
+        val displayName = if (u.label.isNotBlank()) "${u.label} • ${u.deviceId}" else u.deviceId
+        infoCol.addView(text(displayName, 13.5f, COL_TEXT, bold = true))
+
+        val countryBadge = if (u.countryCode.isNotBlank()) "مخصص: ${u.countryCode}" else "عام: ${globalConfig.countryCode}"
         val statusText = when {
-            u.enabled && expired -> "منتهي الصلاحية"
+            u.enabled && expired -> "منتهي"
             u.enabled -> "مفعّل"
             else -> "متوقف"
         }
         val statusCol = if (u.enabled && !expired) COL_GREEN else if (expired) COL_AMBER else COL_RED
-        infoCol.addView(text("$statusText  •  آخر ظهور: ${fmtTime(u.lastSeen)}", 11f, statusCol))
+        infoCol.addView(text("$statusText • [$countryBadge] • ${fmtTime(u.lastSeen)}", 11f, statusCol))
         head.addView(infoCol)
 
         val sw = SwitchMaterial(this).apply {
@@ -465,7 +553,7 @@ class AdminMainActivity : AppCompatActivity() {
         val modes = listOf(
             AdminFirebaseClient.MODE_PROXY_LIST to "1 بروكسي",
             AdminFirebaseClient.MODE_TOR_DE to "3 Tor",
-            AdminFirebaseClient.MODE_USER_CHOICE to "الاتنين (حر)"
+            AdminFirebaseClient.MODE_USER_CHOICE to "افتراضي (1)"
         )
         for ((modeKey, modeLbl) in modes) {
             val active = u.mode == modeKey
@@ -491,13 +579,23 @@ class AdminMainActivity : AppCompatActivity() {
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        actions.addView(smallBtn("الدولة", COL_BLUE).apply {
+            setTextColor(COL_BG_DARK)
+            setOnClickListener {
+                val targetName = u.label.ifBlank { u.deviceId }
+                showCountryPickerDialog("دولة $targetName", allowResetGlobal = true) { cc ->
+                    updateUser(u.deviceId, mapOf("countryCode" to cc))
+                }
+            }
+        })
+        actions.addView(hSpacer(6))
         actions.addView(smallBtn("نسخ ID", COL_BTN).apply {
             setOnClickListener { copyText(u.deviceId) }
         })
         actions.addView(hSpacer(6))
-        actions.addView(smallBtn("الدولة", COL_BLUE).apply { setTextColor(COL_BG_DARK); setOnClickListener { showCountryPickerDialog("دولة ${u.label.ifBlank { u.deviceId }}", true) { cc -> updateUser(u.deviceId, mapOf("countryCode" to cc)) } } })
-        actions.addView(hSpacer(6))
-        actions.addView(smallBtn("اسم/مدة", COL_BTN).apply { setOnClickListener { showEditUserDialog(u) } })
+        actions.addView(smallBtn("اسم/مدة", COL_BTN).apply {
+            setOnClickListener { showEditUserDialog(u) }
+        })
         actions.addView(hSpacer(6))
         actions.addView(smallBtn("حذف", COL_RED_DARK).apply {
             setOnClickListener { confirmDeleteUser(u) }
@@ -582,6 +680,8 @@ class AdminMainActivity : AppCompatActivity() {
                     val res = client.deleteUser(u.deviceId)
                     safeUi {
                         res.onSuccess {
+                            selectedDevices.remove(u.deviceId)
+                            updateCountryButtons()
                             toast("تم الحذف")
                             reloadAll(quiet = true)
                         }.onFailure { toast(it.message ?: "فشل الحذف") }
@@ -597,7 +697,7 @@ class AdminMainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(14), dp(20), dp(6))
         }
-        val etUrl = styledInput("رابط de_proxies.json (لوضع 1)", InputType.TYPE_TEXT_VARIATION_URI)
+        val etUrl = styledInput("رابط proxies_by_country.json (لوضع 1)", InputType.TYPE_TEXT_VARIATION_URI)
         etUrl.setText(globalConfig.proxyListUrl)
 
         val etManual = styledInput("بروكسيات ألمانيا يدوية/احتياطية (سطر لكل بروكسي)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
@@ -612,10 +712,10 @@ class AdminMainActivity : AppCompatActivity() {
             setText(globalConfig.torBridges)
         }
 
-        layout.addView(text("رابط قائمة بروكسيات ألمانيا (JSON):", 12f, COL_MUTED))
+        layout.addView(text("رابط قائمة البروكسيات (proxies_by_country.json أو de_proxies.json):", 12f, COL_MUTED))
         layout.addView(etUrl)
         layout.addView(spacer(10))
-        layout.addView(text("بروكسيات ألمانيا مضافة منك (تُجرب أولاً):", 12f, COL_MUTED))
+        layout.addView(text("بروكسيات ألمانيا يدوية/احتياطية (تُجرب أولاً لـ DE):", 12f, COL_MUTED))
         layout.addView(etManual)
         layout.addView(spacer(10))
         layout.addView(text("إعدادات Tor Bridges:", 12f, COL_MUTED))
@@ -645,32 +745,243 @@ class AdminMainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun getFavoriteCountries(): MutableSet<String> = favPrefs.getStringSet("favs", setOf("DE", "NL", "US", "GB", "FR"))!!.toMutableSet()
-private fun toggleFavoriteCountry(cc: String) { val s = getFavoriteCountries(); if (s.contains(cc)) s.remove(cc) else s.add(cc); favPrefs.edit().putStringSet("favs", s).apply() }
-private fun showCountryPickerDialog(title: String, allowResetGlobal: Boolean, onPicked: (String?) -> Unit) {
-    val allCodes = Locale.getISOCountries().map { code -> code to "$code — ${Locale("", code).getDisplayCountry(Locale("ar"))}" }.sortedBy { it.second }
-    val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(6)) }
-    val etFilter = styledInput("ابحث باسم الدولة أو الكود (DE, NL, US)...", InputType.TYPE_CLASS_TEXT)
-    wrap.addView(etFilter); wrap.addView(spacer(6))
-    val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    wrap.addView(ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)); addView(listBox) })
-    val dialog = MaterialAlertDialogBuilder(this).setTitle(title).setView(wrap).setNegativeButton("إلغاء", null).apply { if (allowResetGlobal) setNeutralButton("رجوع للعام (${globalConfig.countryCode})") { _, _ -> onPicked(null) } }.create()
-    fun renderList(q: String) {
-        listBox.removeAllViews(); val favs = getFavoriteCountries(); val query = q.trim().lowercase(Locale.ROOT)
-        val filtered = allCodes.filter { (code, label) -> query.isEmpty() || code.lowercase(Locale.ROOT).contains(query) || label.lowercase(Locale.ROOT).contains(query) }.sortedWith(compareByDescending<Pair<String, String>> { favs.contains(it.first) }.thenBy { it.second })
-        for ((code, label) in filtered) {
-            val isFav = favs.contains(code)
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = rounded(if (isFav) COL_CARD else COL_INPUT, 8, if (isFav) COL_AMBER else COL_BORDER); setPadding(dp(10), dp(6), dp(6), dp(6)); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(3), 0, dp(3)) } }
-            row.addView(text(label, 12.5f, COL_TEXT, bold = isFav).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f); setOnClickListener { dialog.dismiss(); onPicked(code) } })
-            row.addView(smallBtn(if (isFav) "★" else "☆", if (isFav) COL_AMBER else COL_BTN).apply { setTextColor(if (isFav) COL_BG_DARK else COL_TEXT); setOnClickListener { toggleFavoriteCountry(code); renderList(etFilter.text.toString()) } })
-            listBox.addView(row)
+    private fun getFavoriteCountries(): MutableSet<String> {
+        val saved = favPrefs.getStringSet("favs", null)
+        return if (saved == null) mutableSetOf("DE", "NL", "US", "GB", "FR") else HashSet(saved)
+    }
+
+    private fun toggleFavoriteCountry(cc: String) {
+        val s = getFavoriteCountries()
+        if (!s.add(cc)) s.remove(cc)
+        favPrefs.edit().putStringSet("favs", s).apply()
+    }
+
+    private fun resolveCountryListUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val basePart = trimmed.substringBefore("?")
+        val queryPart = if (trimmed.contains("?")) "?" + trimmed.substringAfter("?") else ""
+        if (basePart.endsWith("/de_proxies.json", ignoreCase = true)) {
+            return basePart.substring(0, basePart.length - "de_proxies.json".length) +
+                "proxies_by_country.json" + queryPart
+        }
+        return trimmed
+    }
+
+    private fun fetchProxyCountsByCountry(rawUrl: String): Map<String, Int>? {
+        val url = resolveCountryListUrl(rawUrl)
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "ProxyAdmin/1.0")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }.trim()
+            if (!body.startsWith("{")) return null
+            val obj = JSONObject(body)
+            val countries = obj.optJSONObject("countries") ?: return null
+            val map = LinkedHashMap<String, Int>()
+            val keys = countries.keys()
+            while (keys.hasNext()) {
+                val k = keys.next().uppercase(Locale.ROOT)
+                val count = countries.optJSONArray(k)?.length() ?: 0
+                if (count > 0) map[k] = count
+            }
+            map
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
         }
     }
-    renderList("")
-    etFilter.addTextChangedListener(object : TextWatcher { override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}; override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderList(s?.toString() ?: "") }; override fun afterTextChanged(s: Editable?) {} })
-    dialog.show()
-}
-private fun showAdminInfoDialog() {
+
+    private fun showCountryPickerDialog(
+        title: String,
+        allowResetGlobal: Boolean,
+        onPicked: (String?) -> Unit
+    ) {
+        val arLocale = Locale.Builder().setLanguage("ar").build()
+        val enLocale = Locale.ENGLISH
+        val allCountries = Locale.getISOCountries().map { code ->
+            val loc = Locale.Builder().setRegion(code).build()
+            val arName = loc.getDisplayCountry(arLocale).ifBlank { code }
+            val enName = loc.getDisplayCountry(enLocale).ifBlank { code }
+            Triple(code, "$code — $arName", "$code $arName $enName".lowercase(Locale.ROOT))
+        }.sortedBy { it.second }
+
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(6))
+        }
+        val tvProxyInfo = text(
+            if (globalConfig.proxyListUrl.isNotBlank()) "جارٍ فحص الدول المتاحة في القائمة..." else "كل الدول متاحة (لم يُضف رابط JSON بعد)",
+            11f,
+            COL_MUTED
+        )
+        wrap.addView(tvProxyInfo)
+        wrap.addView(spacer(6))
+
+        val etFilter = styledInput("ابحث بالكود أو الاسم عربي/إنجليزي (DE, US, مصر)...", InputType.TYPE_CLASS_TEXT)
+        wrap.addView(etFilter)
+        wrap.addView(spacer(6))
+
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var activeTab = PickerTab.ALL
+        var proxyCounts: Map<String, Int> = emptyMap()
+        val tabButtons = mutableMapOf<PickerTab, Button>()
+
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340))
+            addView(listBox)
+        }
+
+        val dialogBuilder = MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(wrap)
+            .setNegativeButton("إلغاء", null)
+        if (allowResetGlobal) {
+            dialogBuilder.setNeutralButton("رجوع للعام (${globalConfig.countryCode})") { _, _ -> onPicked(null) }
+        }
+        val dialog = dialogBuilder.create()
+
+        fun updateTabColors() {
+            for ((t, b) in tabButtons) {
+                val sel = t == activeTab
+                b.background = rounded(if (sel) COL_BLUE else COL_BTN, 8)
+                b.setTextColor(if (sel) COL_BG_DARK else COL_TEXT)
+            }
+        }
+
+        fun renderList(q: String) {
+            listBox.removeAllViews()
+            val favs = getFavoriteCountries()
+            val query = q.trim().lowercase(Locale.ROOT)
+            val filtered = allCountries.filter { (code, _, haystack) ->
+                val matchesQuery = query.isEmpty() || haystack.contains(query)
+                val matchesTab = when (activeTab) {
+                    PickerTab.ALL -> true
+                    PickerTab.FAVS -> favs.contains(code)
+                    PickerTab.AVAILABLE -> (proxyCounts[code] ?: 0) > 0
+                }
+                matchesQuery && matchesTab
+            }.sortedWith(
+                compareByDescending<Triple<String, String, String>> { favs.contains(it.first) }
+                    .thenByDescending { (proxyCounts[it.first] ?: 0) > 0 }
+                    .thenBy { it.second }
+            )
+
+            if (filtered.isEmpty()) {
+                listBox.addView(
+                    text("لا توجد دول مطابقة", 12f, COL_MUTED).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(20), 0, dp(20))
+                    }
+                )
+                return
+            }
+
+            for ((code, baseLabel, _) in filtered) {
+                val isFav = favs.contains(code)
+                val cnt = proxyCounts[code] ?: 0
+                val label = if (cnt > 0) "$baseLabel  ($cnt بروكسي)" else baseLabel
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = rounded(
+                        if (isFav) COL_CARD else COL_INPUT,
+                        8,
+                        if (isFav) COL_AMBER else if (cnt > 0) COL_GREEN else COL_BORDER
+                    )
+                    setPadding(dp(10), dp(6), dp(6), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                }
+                row.addView(
+                    text(label, 12.5f, if (cnt > 0 || isFav) COL_TEXT else COL_MUTED, bold = isFav).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        setOnClickListener {
+                            dialog.dismiss()
+                            onPicked(code)
+                        }
+                    }
+                )
+                row.addView(
+                    smallBtn(if (isFav) "★" else "☆", if (isFav) COL_AMBER else COL_BTN).apply {
+                        setTextColor(if (isFav) COL_BG_DARK else COL_TEXT)
+                        setOnClickListener {
+                            toggleFavoriteCountry(code)
+                            renderList(etFilter.text.toString())
+                        }
+                    }
+                )
+                listBox.addView(row)
+            }
+        }
+
+        val tabs = listOf(
+            PickerTab.ALL to "الكل",
+            PickerTab.FAVS to "★ المفضلة",
+            PickerTab.AVAILABLE to "متاح بروكسي"
+        )
+        for ((tab, lbl) in tabs) {
+            val btn = Button(this).apply {
+                text = lbl
+                isAllCaps = false
+                textSize = 11f
+                layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
+                setOnClickListener {
+                    activeTab = tab
+                    updateTabColors()
+                    renderList(etFilter.text.toString())
+                }
+            }
+            tabButtons[tab] = btn
+            tabRow.addView(btn)
+        }
+        updateTabColors()
+        wrap.addView(tabRow)
+        wrap.addView(spacer(6))
+        wrap.addView(scroll)
+
+        etFilter.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderList(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        renderList("")
+        dialog.show()
+
+        if (globalConfig.proxyListUrl.isNotBlank()) {
+            bg.execute {
+                val counts = fetchProxyCountsByCountry(globalConfig.proxyListUrl)
+                safeUi {
+                    if (!dialog.isShowing) return@safeUi
+                    if (counts != null && counts.isNotEmpty()) {
+                        proxyCounts = counts
+                        tvProxyInfo.text = "متاح حالياً في القائمة: ${counts.size} دولة (مرتبة بالأعلى بعد المفضلة ★)"
+                        tvProxyInfo.setTextColor(COL_GREEN)
+                        renderList(etFilter.text.toString())
+                    } else {
+                        tvProxyInfo.text = "تعذّر جلب عدد البروكسيات — يمكنك اختيار أي دولة يدوياً"
+                        tvProxyInfo.setTextColor(COL_AMBER)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showAdminInfoDialog() {
         val uid = client.adminUid.ifBlank { "غير متاح" }
         MaterialAlertDialogBuilder(this)
             .setTitle("حساب الأدمن")
@@ -719,7 +1030,7 @@ private fun showAdminInfoDialog() {
             isAllCaps = false
             setTextColor(fgCol)
             background = rounded(bgCol, 10)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
         }
     }
 
@@ -732,7 +1043,7 @@ private fun showAdminInfoDialog() {
             background = rounded(bgCol, 8)
             minWidth = 0
             minimumWidth = 0
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(9), dp(4), dp(9), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)
             )

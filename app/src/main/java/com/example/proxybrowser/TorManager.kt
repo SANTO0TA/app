@@ -6,6 +6,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class TorManager(private val context: Context) {
@@ -47,6 +48,10 @@ class TorManager(private val context: Context) {
         onProgress: (Int, String) -> Unit
     ): Result<Int> {
         stop()
+        val ccUpper = countryCode.trim().uppercase(Locale.ROOT)
+            .takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } } ?: "DE"
+        val ccLower = ccUpper.lowercase(Locale.ROOT)
+
         val torBin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
         if (!torBin.exists() || !torBin.canExecute()) {
             return Result.failure(
@@ -57,9 +62,9 @@ class TorManager(private val context: Context) {
         val torDir = File(context.filesDir, "tor").apply { mkdirs() }
         val dataDir = File(torDir, "data").apply { mkdirs() }
         val geoip = extractAssetIfNeeded("tor/geoip", File(torDir, "geoip"))
-            ?: return Result.failure(IOException("ملف assets/tor/geoip مفقود — مطلوب لإجبار ألمانيا."))
+            ?: return Result.failure(IOException("ملف assets/tor/geoip مفقود — مطلوب لإجبار الدولة ($ccUpper)."))
         val geoip6 = extractAssetIfNeeded("tor/geoip6", File(torDir, "geoip6"))
-            ?: return Result.failure(IOException("ملف assets/tor/geoip6 مفقود — مطلوب لإجبار ألمانيا."))
+            ?: return Result.failure(IOException("ملف assets/tor/geoip6 مفقود — مطلوب لإجبار الدولة ($ccUpper)."))
 
         val torrc = File(torDir, "torrc")
         val sb = StringBuilder()
@@ -67,8 +72,7 @@ class TorManager(private val context: Context) {
         sb.appendLine("DataDirectory ${dataDir.absolutePath}")
         sb.appendLine("GeoIPFile ${geoip.absolutePath}")
         sb.appendLine("GeoIPv6File ${geoip6.absolutePath}")
-        val cc = countryCode.trim().lowercase().ifBlank { "de" }
-        sb.appendLine("ExitNodes {$cc}")
+        sb.appendLine("ExitNodes {$ccLower}")
         sb.appendLine("StrictNodes 1")
         sb.appendLine("ClientOnly 1")
         sb.appendLine("SafeSocks 1")

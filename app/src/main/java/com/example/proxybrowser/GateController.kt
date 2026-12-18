@@ -29,11 +29,10 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
- * Full-screen fail-closed license + German IP gate overlay.
+ * Full-screen fail-closed license + admin-assigned country IP gate overlay.
  *
- * Traffic is unlocked only when:
- *  1) LicenseManager confirms the device is ACTIVE in Firebase, AND
- *  2) ProxyGateController confirms a real German (DE) exit IP and applies ProxyOverride.
+ * The user app exposes strictly Start / Stop proxy controls. Country selection
+ * and mode enforcement are controlled exclusively from ProxyAdmin.
  */
 class GateController(
     private val activity: Activity,
@@ -49,9 +48,7 @@ class GateController(
 
     enum class GateState { LOCKED, CONNECTING, READY, FAILED }
 
-    private val prefs = activity.getSharedPreferences("pb_gate_prefs", Context.MODE_PRIVATE)
     private val worker = Executors.newSingleThreadExecutor()
-
     private val proxyGate = ProxyGateController(activity, localProxy, uiExecutor)
     private lateinit var licenseManager: LicenseManager
 
@@ -62,7 +59,6 @@ class GateController(
     @Volatile private var statusLine: String = "جارٍ التحقق من التفعيل..."
     @Volatile private var initialHomeLoaded: Boolean = false
     @Volatile private var userPausedProxy: Boolean = false
-    @Volatile private var userPausedProxy: Boolean = false
     @Volatile private var lastSnapshot: LicenseManager.LicenseSnapshot =
         LicenseManager.LicenseSnapshot("", LicenseManager.LockReason.CHECKING, message = "جارٍ التحقق...")
 
@@ -71,18 +67,14 @@ class GateController(
     private lateinit var tvTitle: TextView
     private lateinit var tvMessage: TextView
     private lateinit var tvDeviceId: TextView
-    private lateinit var tvModeHint: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var noteBox: LinearLayout
     private lateinit var etNote: EditText
     private lateinit var btnSendNote: Button
-    private lateinit var modeSwitchRow: LinearLayout
-    private lateinit var btnMode1: Button
-    private lateinit var btnMode3: Button
-    private lateinit var btnRetry: Button
+    private lateinit var btnPrimary: Button
 
     val isTrafficAllowed: Boolean
-        get() = lastSnapshot.isActive && gateState == GateState.READY && localProxy.isRunning
+        get() = lastSnapshot.isActive && !userPausedProxy && gateState == GateState.READY && localProxy.isRunning
 
     fun start() {
         buildOverlay()
@@ -98,24 +90,42 @@ class GateController(
     fun retry() {
         userPausedProxy = false
         if (!lastSnapshot.isActive) {
-            gateState = GateState.LOCKED; statusLine = "جارٍ إعادة التحقق من التفعيل..."; renderOverlay(); licenseManager.forceCheck(); return
+            gateState = GateState.LOCKED
+            statusLine = "جارٍ إعادة التحقق من التفعيل..."
+            renderOverlay()
+            licenseManager.forceCheck()
+            return
         }
-        activateEngine(resolveTargetEngine(lastSnapshot.mode), lastSnapshot.globalConfig, lastSnapshot.effectiveCountryCode)
+        val engine = resolveTargetEngine(lastSnapshot.mode)
+        activateEngine(engine, lastSnapshot.globalConfig, lastSnapshot.effectiveCountryCode)
     }
+
     fun stopProxyByUser() {
-        userPausedProxy = true; lockWebViewAndProxy("تم إيقاف البروكسي بواسطتك."); gateState = GateState.LOCKED; renderOverlay(); onStatusChanged()
+        userPausedProxy = true
+        lockWebViewAndProxy("تم إيقاف البروكسي بواسطتك.")
+        gateState = GateState.LOCKED
+        renderOverlay()
+        onStatusChanged()
     }
 
     fun renderBadge(tvProxyBadge: TextView, proxyStatusDot: View) {
         val dot = proxyStatusDot.background as? GradientDrawable
+        val cc = lastSnapshot.effectiveCountryCode
         when {
             isTrafficAllowed -> {
-val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngine == ProxyGateController.Engine.TOR_DE) "Tor" else "بروكسي"} ($cc): ${lastExitInfo?.let { "${it.ip} [$cc]" } ?: cc}"
+                val tag = if (lastEngine == ProxyGateController.Engine.TOR_DE) "Tor" else "بروكسي"
+                val ipTxt = lastExitInfo?.let { "${it.ip} [$cc]" } ?: cc
+                tvProxyBadge.text = "$tag ($cc): $ipTxt"
                 tvProxyBadge.setTextColor(COL_GREEN)
                 dot?.setColor(COL_GREEN)
             }
+            userPausedProxy && lastSnapshot.isActive -> {
+                tvProxyBadge.text = "البروكسي متوقف"
+                tvProxyBadge.setTextColor(COL_AMBER)
+                dot?.setColor(COL_AMBER)
+            }
             gateState == GateState.CONNECTING -> {
-                tvProxyBadge.text = "جارٍ تأكيد ${lastSnapshot.effectiveCountryCode}..."
+                tvProxyBadge.text = "جارٍ الاتصال ($cc)..."
                 tvProxyBadge.setTextColor(COL_AMBER)
                 dot?.setColor(COL_AMBER)
             }
@@ -129,26 +139,29 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
 
     fun showStatusDialog() {
         val snap = lastSnapshot
+        val cc = snap.effectiveCountryCode
         val layout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(14), dp(20), dp(8))
         }
 
-        val engineLabel = when (lastEngine) {
-            ProxyGateController.Engine.TOR_DE -> "Tor ألمانيا (وضع 3)"
-            ProxyGateController.Engine.PROXY_LIST -> "قائمة بروكسيات ألمانيا (وضع 1)"
-            null -> "غير متصل"
+        val stateLabel = when {
+            !snap.isActive -> "مقفول (${snap.reason})"
+            userPausedProxy -> "متوقف بواسطتك"
+            gateState == GateState.READY -> "متصل"
+            gateState == GateState.CONNECTING -> "جارٍ الاتصال..."
+            gateState == GateState.FAILED -> "تعذّر الاتصال"
+            else -> "مقفول"
         }
-        val exitLabel = lastExitInfo?.let { "${it.ip}  (${it.countryCode})  •  ${it.latencyMs}ms" } ?: "غير مؤكّد بعد"
+        val exitLabel = lastExitInfo?.let { "${it.ip}  (${it.countryCode})  •  ${it.latencyMs}ms" } ?: "غير متصل"
         val expLabel = if (snap.expiresAt > 0L) fmtTime(snap.expiresAt) else "دائم"
 
         val infoText = """
             معرّف الجهاز (ID): ${snap.deviceId}
-            حالة التفعيل: ${if (snap.isActive) "مفعّل" else "مقفول (${snap.reason})"}
-            الصلاحية المسموحة: ${snap.mode.labelAr}
-            الانتهاء: $expLabel
-            المحرك الحالي: $engineLabel
+            الحالة: $stateLabel
+            الدولة: $cc
             IP الخروج: $exitLabel
+            الانتهاء: $expLabel
         """.trimIndent()
 
         layout.addView(makeText(infoText, 12.5f, COL_TEXT).apply {
@@ -157,83 +170,73 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
         layout.addView(spacer(12))
 
         val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("حماية IP ألمانيا (إجباري)")
+            .setTitle("التحكم في البروكسي ($cc)")
             .setView(ScrollView(activity).apply { addView(layout) })
             .setNegativeButton("إغلاق", null)
             .create()
 
+        if (isTrafficAllowed || gateState == GateState.CONNECTING) {
+            layout.addView(makeButton("إيقاف البروكسي", COL_RED, Color.WHITE).apply {
+                setOnClickListener {
+                    dialog.dismiss()
+                    stopProxyByUser()
+                }
+            })
+            layout.addView(spacer(6))
+        }
+
+        layout.addView(
+            makeButton(
+                if (isTrafficAllowed) "إعادة الاتصال / تبديل السيرفر" else "تشغيل البروكسي",
+                if (isTrafficAllowed) COL_BTN else COL_GREEN,
+                if (isTrafficAllowed) COL_TEXT else COL_BG_DARK
+            ).apply {
+                setOnClickListener {
+                    dialog.dismiss()
+                    retry()
+                }
+            }
+        )
+        layout.addView(spacer(6))
+
+        if (localProxy.isRunning) {
+            layout.addView(makeButton("فحص الـ IP والدولة الآن ($cc)", COL_BLUE, COL_BG_DARK).apply {
+                setOnClickListener {
+                    dialog.dismiss()
+                    runQuickExitCheck()
+                }
+            })
+            layout.addView(spacer(6))
+        }
+
         layout.addView(makeButton("نسخ معرّف الجهاز (ID)", COL_BTN, COL_TEXT).apply {
             setOnClickListener { copyText("Device ID", snap.deviceId) }
         })
-        layout.addView(spacer(6))
-
-        layout.addView(makeButton("فحص الـ IP والدولة الآن (DE)", COL_BLUE, COL_BG_DARK).apply {
-            setOnClickListener {
-                dialog.dismiss()
-                runQuickExitCheck()
-            }
-        })
-        layout.addView(spacer(6))
-
-        layout.addView(makeButton("إيقاف البروكسي", COL_RED, Color.WHITE).apply { setOnClickListener { dialog.dismiss(); stopProxyByUser() } })
-        layout.addView(spacer(6))
-        layout.addView(makeButton("تشغيل البروكسي / إعادة الاتصال", COL_BTN, COL_TEXT).apply {
-            setOnClickListener {
-                dialog.dismiss()
-                retry()
-            }
-        })
-
-        if (false) {
-            layout.addView(spacer(12))
-            layout.addView(makeText("اختيار المحرك (مسموح لك):", 12f, COL_GREEN, bold = true))
-            layout.addView(spacer(6))
-            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-            val active = resolveTargetEngine(snap.mode)
-            row.addView(makeButton("1: بروكسي ألمانيا", if (active == ProxyGateController.Engine.PROXY_LIST) COL_GREEN else COL_BTN, if (active == ProxyGateController.Engine.PROXY_LIST) COL_BG_DARK else COL_TEXT).apply {
-                textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(4) }
-                setOnClickListener {
-                    dialog.dismiss()
-                    selectUserEngine(ProxyGateController.Engine.PROXY_LIST)
-                }
-            })
-            row.addView(makeButton("3: Tor ألمانيا", if (active == ProxyGateController.Engine.TOR_DE) COL_GREEN else COL_BTN, if (active == ProxyGateController.Engine.TOR_DE) COL_BG_DARK else COL_TEXT).apply {
-                textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginStart = dp(4) }
-                setOnClickListener {
-                    dialog.dismiss()
-                    selectUserEngine(ProxyGateController.Engine.TOR_DE)
-                }
-            })
-            layout.addView(row)
-        } else if (snap.isActive) {
-            layout.addView(spacer(10))
-            layout.addView(makeText("الوضع محدّد إجبارياً من الأدمن: ${snap.mode.labelAr}", 11.5f, COL_MUTED))
-        }
 
         dialog.show()
     }
 
     fun runQuickExitCheck() {
         if (!localProxy.isRunning) {
-            toast("البروكسي متوقف — تم قفل الاتصال")
+            toast("البروكسي متوقف")
             return
         }
+        val expectedCc = lastSnapshot.effectiveCountryCode
         toast("جارٍ التحقق من IP والدولة عبر البروكسي...")
         worker.execute {
             val res = localProxy.checkExitInfo(timeoutMs = 15_000)
             safeUi {
+                if (userPausedProxy || !localProxy.isRunning) return@safeUi
                 res.onSuccess { info ->
-                    if (!info.countryCode.equals(lastSnapshot.effectiveCountryCode, ignoreCase = true)) {
+                    if (!info.countryCode.equals(expectedCc, ignoreCase = true)) {
                         lastExitInfo = null
-                        lockWebViewAndProxy("تحذير: الدولة الناتجة (${info.countryCode}) ليست ألمانيا! تم تفعيل Kill-Switch.")
+                        lockWebViewAndProxy("تحذير: الدولة الناتجة (${info.countryCode}) ليست $expectedCc! تم تفعيل Kill-Switch.")
                         gateState = GateState.FAILED
                         renderOverlay()
                         onStatusChanged()
                         MaterialAlertDialogBuilder(activity)
                             .setTitle("تم قطع الاتصال (Kill-Switch)")
-                            .setMessage("الدولة الناتجة: ${info.countryCode}\nIP: ${info.ip}\nتم حظر المتصفح لأن الاتصال ليس ألمانياً.")
+                            .setMessage("الدولة الناتجة: ${info.countryCode}\nالمطلوب: $expectedCc\nIP: ${info.ip}\nتم حظر المتصفح لأن الدولة غير مطابقة.")
                             .setPositiveButton("إعادة المحاولة") { _, _ -> retry() }
                             .setNegativeButton("إغلاق", null)
                             .show()
@@ -242,8 +245,8 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
                     lastExitInfo = info
                     onStatusChanged()
                     MaterialAlertDialogBuilder(activity)
-                        .setTitle("تم تأكيد IP ألماني ✓")
-                        .setMessage("الـ IP الخارجي: ${info.ip}\nالدولة: ${info.countryCode} (ألمانيا)\nالاستجابة: ${info.latencyMs}ms")
+                        .setTitle("تم تأكيد IP ($expectedCc) ✓")
+                        .setMessage("الـ IP الخارجي: ${info.ip}\nالدولة: ${info.countryCode}\nالاستجابة: ${info.latencyMs}ms")
                         .setPositiveButton("نسخ IP") { _, _ -> copyText("IP", info.ip) }
                         .setNegativeButton("إغلاق", null)
                         .show()
@@ -266,6 +269,7 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
         tvDeviceId.text = snapshot.deviceId
 
         if (!snapshot.isActive) {
+            userPausedProxy = false
             if (prevActive || gateState != GateState.LOCKED || localProxy.isRunning) {
                 lockWebViewAndProxy(snapshot.message)
             } else {
@@ -277,34 +281,55 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
             return
         }
 
-        if (userPausedProxy) { renderOverlay(); onStatusChanged(); return }
-        val targetEngine = resolveTargetEngine(snapshot.mode); val targetCountry = snapshot.effectiveCountryCode
+        if (userPausedProxy) {
+            renderOverlay()
+            onStatusChanged()
+            return
+        }
+
+        val targetEngine = resolveTargetEngine(snapshot.mode)
+        val targetCountry = snapshot.effectiveCountryCode
         val fp = globalFingerprint(snapshot.globalConfig, targetCountry)
-        val needsStart = !prevActive || targetEngine != lastEngine || fp != lastGlobalFingerprint || gateState == GateState.LOCKED
-        if (needsStart) activateEngine(targetEngine, snapshot.globalConfig, targetCountry) else { renderOverlay(); onStatusChanged() }
+        val configChanged = targetEngine != lastEngine || fp != lastGlobalFingerprint
+        val needsStart = !prevActive || gateState == GateState.LOCKED || configChanged
+
+        if (needsStart && (gateState != GateState.FAILED || configChanged || !prevActive)) {
+            activateEngine(targetEngine, snapshot.globalConfig, targetCountry)
+        } else {
+            renderOverlay()
+            onStatusChanged()
+        }
     }
 
-    private fun selectUserEngine(engine: ProxyGateController.Engine) {
-        if (!lastSnapshot.isActive || lastSnapshot.mode != LicenseManager.AccessMode.USER_CHOICE) return
-        prefs.edit().putString("preferred_engine", engine.name).apply()
-        activateEngine(engine, lastSnapshot.globalConfig)
-    }
-
-    private fun activateEngine(engine: ProxyGateController.Engine, globalCfg: LicenseManager.GlobalConfig, targetCountry: String) {
-        lastEngine = engine; lastGlobalFingerprint = globalFingerprint(globalCfg, targetCountry); lastExitInfo = null; gateState = GateState.CONNECTING
+    private fun activateEngine(
+        engine: ProxyGateController.Engine,
+        globalCfg: LicenseManager.GlobalConfig,
+        targetCountry: String
+    ) {
+        val myFp = globalFingerprint(globalCfg, targetCountry)
+        lastEngine = engine
+        lastGlobalFingerprint = myFp
+        lastExitInfo = null
+        gateState = GateState.CONNECTING
         statusLine = "جارٍ الاتصال عبر ($targetCountry)..."
-        renderOverlay(); onStatusChanged()
-        proxyGate.activate(engine = engine, globalCfg = globalCfg, targetCountry = targetCountry, onStatus = { msg ->
+        renderOverlay()
+        onStatusChanged()
+
+        proxyGate.activate(
+            engine = engine,
+            globalCfg = globalCfg,
+            targetCountry = targetCountry,
+            onStatus = { msg ->
                 safeUi {
-                    if (!lastSnapshot.isActive || lastEngine != engine) return@safeUi
+                    if (!lastSnapshot.isActive || userPausedProxy || lastEngine != engine || lastGlobalFingerprint != myFp) return@safeUi
                     statusLine = msg
                     renderOverlay()
                 }
             },
             onReady = { info ->
                 safeUi {
-                    if (!lastSnapshot.isActive || lastEngine != engine) {
-                        proxyGate.lockAndStop()
+                    if (!lastSnapshot.isActive || userPausedProxy || lastEngine != engine || lastGlobalFingerprint != myFp) {
+                        if (!userPausedProxy) proxyGate.lockAndStop()
                         return@safeUi
                     }
                     lastExitInfo = info
@@ -320,7 +345,7 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
             },
             onFailed = { errMsg ->
                 safeUi {
-                    if (!lastSnapshot.isActive || lastEngine != engine) return@safeUi
+                    if (!lastSnapshot.isActive || userPausedProxy || lastEngine != engine || lastGlobalFingerprint != myFp) return@safeUi
                     lastExitInfo = null
                     gateState = GateState.FAILED
                     statusLine = errMsg
@@ -348,20 +373,15 @@ val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngin
 
     private fun resolveTargetEngine(mode: LicenseManager.AccessMode): ProxyGateController.Engine {
         return when (mode) {
-            LicenseManager.AccessMode.PROXY_LIST -> ProxyGateController.Engine.PROXY_LIST
             LicenseManager.AccessMode.TOR_DE -> ProxyGateController.Engine.TOR_DE
-            LicenseManager.AccessMode.USER_CHOICE -> {
-                val saved = prefs.getString("preferred_engine", ProxyGateController.Engine.PROXY_LIST.name)
-                if (saved == ProxyGateController.Engine.TOR_DE.name) {
-                    ProxyGateController.Engine.TOR_DE
-                } else {
-                    ProxyGateController.Engine.PROXY_LIST
-                }
-            }
+            LicenseManager.AccessMode.PROXY_LIST,
+            LicenseManager.AccessMode.USER_CHOICE -> ProxyGateController.Engine.PROXY_LIST
         }
     }
 
-private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: String): String = "$targetCountry|${cfg.proxyListUrl.trim()}|${cfg.deProxies.trim()}|${cfg.torBridges.trim()}"
+    private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: String): String {
+        return "$targetCountry|${cfg.proxyListUrl.trim()}|${cfg.deProxies.trim()}|${cfg.torBridges.trim()}"
+    }
 
     private fun buildOverlay() {
         overlayView = FrameLayout(activity).apply {
@@ -420,7 +440,7 @@ private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: S
             gravity = Gravity.CENTER
         }
         idCard.addView(tvDeviceId)
-        idCard.addView(makeButton("نسخ الـ ID", COL_GREEN, COL_BG_DARK).apply {
+        idCard.addView(makeButton("نسخ الـ ID", COL_BTN, COL_TEXT).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38))
             setOnClickListener {
                 copyText("Device ID", licenseManager.deviceId)
@@ -473,35 +493,17 @@ private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: S
         noteBox.addView(etNote)
         noteBox.addView(btnSendNote)
 
-        tvModeHint = makeText("", 11.5f, COL_AMBER).apply {
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setPadding(0, dp(12), 0, dp(4))
-        }
-
-        modeSwitchRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-            setPadding(0, dp(6), 0, 0)
-        }
-        btnMode1 = makeButton("1: بروكسي ألمانيا", COL_BTN, COL_TEXT).apply {
-            textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(4) }
-            setOnClickListener { selectUserEngine(ProxyGateController.Engine.PROXY_LIST) }
-        }
-        btnMode3 = makeButton("3: Tor ألمانيا", COL_BTN, COL_TEXT).apply {
-            textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginStart = dp(4) }
-            setOnClickListener { selectUserEngine(ProxyGateController.Engine.TOR_DE) }
-        }
-        modeSwitchRow.addView(btnMode1)
-        modeSwitchRow.addView(btnMode3)
-
-        btnRetry = makeButton("تشغيل البروكسي", COL_GREEN, COL_BG_DARK).apply {
+        btnPrimary = makeButton("تشغيل البروكسي", COL_GREEN, COL_BG_DARK).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40)
-            ).apply { topMargin = dp(12) }
-            setOnClickListener { retry() }
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
+            ).apply { topMargin = dp(14) }
+            setOnClickListener {
+                if (lastSnapshot.isActive && gateState == GateState.CONNECTING) {
+                    stopProxyByUser()
+                } else {
+                    retry()
+                }
+            }
         }
 
         card.addView(tvTitle)
@@ -509,9 +511,7 @@ private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: S
         card.addView(idCard)
         card.addView(progressBar)
         card.addView(noteBox)
-        card.addView(tvModeHint)
-        card.addView(modeSwitchRow)
-        card.addView(btnRetry)
+        card.addView(btnPrimary)
 
         center.addView(card)
         scroll.addView(center)
@@ -528,16 +528,7 @@ private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: S
         overlayView.visibility = View.VISIBLE
         overlayView.bringToFront()
 
-        val canChoose = false
-        modeSwitchRow.visibility = if (canChoose) View.VISIBLE else View.GONE
-        if (canChoose) {
-            val active = resolveTargetEngine(snap.mode)
-            btnMode1.background = rounded(if (active == ProxyGateController.Engine.PROXY_LIST) COL_GREEN else COL_BTN, 8)
-            btnMode1.setTextColor(if (active == ProxyGateController.Engine.PROXY_LIST) COL_BG_DARK else COL_TEXT)
-            btnMode3.background = rounded(if (active == ProxyGateController.Engine.TOR_DE) COL_GREEN else COL_BTN, 8)
-            btnMode3.setTextColor(if (active == ProxyGateController.Engine.TOR_DE) COL_BG_DARK else COL_TEXT)
-        }
-
+        val cc = snap.effectiveCountryCode
         when {
             !snap.isActive -> {
                 progressBar.visibility = if (snap.reason == LicenseManager.LockReason.CHECKING) View.VISIBLE else View.GONE
@@ -547,7 +538,6 @@ private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: S
                     LicenseManager.LockReason.EXPIRED
                 )
                 noteBox.visibility = if (showNote) View.VISIBLE else View.GONE
-                tvModeHint.visibility = View.GONE
                 tvTitle.text = when (snap.reason) {
                     LicenseManager.LockReason.CHECKING -> "جارٍ التحقق..."
                     LicenseManager.LockReason.PENDING -> "بانتظار التفعيل"
@@ -567,24 +557,39 @@ private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: S
                     }
                 )
                 tvMessage.text = snap.message.ifBlank { statusLine }
+                btnPrimary.text = "تحقق الآن"
+                btnPrimary.background = rounded(COL_BTN, 10)
+                btnPrimary.setTextColor(COL_TEXT)
+            }
+            userPausedProxy -> {
+                progressBar.visibility = View.GONE
+                noteBox.visibility = View.GONE
+                tvTitle.text = "البروكسي متوقف"
+                tvTitle.setTextColor(COL_AMBER)
+                tvMessage.text = "اضغط «تشغيل البروكسي» للاتصال عبر ($cc)."
+                btnPrimary.text = "تشغيل البروكسي"
+                btnPrimary.background = rounded(COL_GREEN, 10)
+                btnPrimary.setTextColor(COL_BG_DARK)
             }
             gateState == GateState.CONNECTING -> {
                 progressBar.visibility = View.VISIBLE
                 noteBox.visibility = View.GONE
-                tvTitle.text = "جارٍ فرض IP ألمانيا..."
+                tvTitle.text = "جارٍ الاتصال ($cc)..."
                 tvTitle.setTextColor(COL_BLUE)
                 tvMessage.text = statusLine
-                tvModeHint.visibility = View.VISIBLE
-                tvModeHint.text = if (canChoose) "مسموح لك بالتبديل بين وضع 1 ووضع 3" else "الوضع المفروض: ${snap.mode.labelAr}"
+                btnPrimary.text = "إيقاف البروكسي"
+                btnPrimary.background = rounded(COL_RED, 10)
+                btnPrimary.setTextColor(Color.WHITE)
             }
             else -> {
                 progressBar.visibility = View.GONE
                 noteBox.visibility = View.GONE
-                tvTitle.text = "تم قفل الاتصال (Kill-Switch)"
+                tvTitle.text = "تعذّر الاتصال ($cc)"
                 tvTitle.setTextColor(COL_RED)
                 tvMessage.text = statusLine
-                tvModeHint.visibility = View.VISIBLE
-                tvModeHint.text = if (canChoose) "جرّب الوضع الآخر (1 أو 3) أو أعد المحاولة" else "الوضع المفروض: ${snap.mode.labelAr}"
+                btnPrimary.text = "تشغيل البروكسي / إعادة المحاولة"
+                btnPrimary.background = rounded(COL_GREEN, 10)
+                btnPrimary.setTextColor(COL_BG_DARK)
             }
         }
     }
