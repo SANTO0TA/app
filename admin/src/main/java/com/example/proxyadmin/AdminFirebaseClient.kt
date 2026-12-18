@@ -29,7 +29,8 @@ data class GlobalConfig(
     val globalStop: Boolean = false,
     val proxyListUrl: String = "",
     val deProxies: String = "",
-    val torBridges: String = ""
+    val torBridges: String = "",
+    val countryCode: String = "DE"
 )
 
 class AdminFirebaseClient(private val context: Context) {

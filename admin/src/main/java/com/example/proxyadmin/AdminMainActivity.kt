@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,6 +42,8 @@ class AdminMainActivity : AppCompatActivity() {
     private var currentFilter = Filter.ALL
     private var searchQuery = ""
     private var reloadScheduled = false
+    private val selectedDevices = LinkedHashSet<String>()
+    private val favPrefs by lazy { getSharedPreferences("admin_country_favs", Context.MODE_PRIVATE) }
     private val selectedDevices = LinkedHashSet<String>()
     private val favPrefs by lazy { getSharedPreferences("admin_country_favs", Context.MODE_PRIVATE) }
 
@@ -201,6 +204,28 @@ class AdminMainActivity : AppCompatActivity() {
         }
         controlRow.addView(btnGlobalStop)
         header.addView(controlRow)
+        header.addView(spacer(6))
+        val countryRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        countryRow.addView(styledBtn("الدولة العامة", COL_BLUE, COL_BG_DARK).apply {
+            textSize = 11.5f; layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
+            setOnClickListener {
+                showCountryPickerDialog("اختيار الدولة العامة للكل", false) { cc ->
+                    val updated = globalConfig.copy(countryCode = cc ?: "DE")
+                    bg.execute { val res = client.saveGlobalConfig(updated); safeUi { res.onSuccess { globalConfig = updated; toast("الدولة العامة: ${updated.countryCode}"); renderUsers() }.onFailure { toast(it.message ?: "فشل") } } }
+                }
+            }
+        })
+        countryRow.addView(styledBtn("تعيين دولة للمحددين", COL_AMBER, COL_BG_DARK).apply {
+            textSize = 11.5f; layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginStart = dp(4) }
+            setOnClickListener {
+                if (selectedDevices.isEmpty()) { toast("علّم على مستخدم واحد أو أكثر أولاً"); return@setOnClickListener }
+                showCountryPickerDialog("تعيين دولة لـ (${selectedDevices.size}) مستخدم", true) { cc ->
+                    val ids = selectedDevices.toList()
+                    bg.execute { val res = client.bulkPatchCountries(ids, cc); safeUi { res.onSuccess { selectedDevices.clear(); toast(if (cc == null) "تم الإرجاع للعام" else "تم التعيين: $cc"); reloadAll(quiet = true) }.onFailure { toast(it.message ?: "فشل") } } }
+                }
+            }
+        })
+        header.addView(countryRow)
 
         header.addView(spacer(8))
 
@@ -397,8 +422,10 @@ class AdminMainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val displayName = if (u.label.isNotBlank()) "${u.label}  •  ${u.deviceId}" else u.deviceId
-        infoCol.addView(text(displayName, 14f, COL_TEXT, bold = true))
+        val cbSelect = CheckBox(this).apply { isChecked = selectedDevices.contains(u.deviceId); setOnCheckedChangeListener { _, c -> if (c) selectedDevices.add(u.deviceId) else selectedDevices.remove(u.deviceId) } }
+        head.addView(cbSelect)
+        val cBadge = if (u.countryCode.isNotBlank()) " [${u.countryCode}]" else " [عام:${globalConfig.countryCode}]"
+        infoCol.addView(text((if (u.label.isNotBlank()) "${u.label} • ${u.deviceId}" else u.deviceId) + cBadge, 13.5f, COL_TEXT, bold = true))
         val statusText = when {
             u.enabled && expired -> "منتهي الصلاحية"
             u.enabled -> "مفعّل"
@@ -468,9 +495,9 @@ class AdminMainActivity : AppCompatActivity() {
             setOnClickListener { copyText(u.deviceId) }
         })
         actions.addView(hSpacer(6))
-        actions.addView(smallBtn("اسم/مدة", COL_BTN).apply {
-            setOnClickListener { showEditUserDialog(u) }
-        })
+        actions.addView(smallBtn("الدولة", COL_BLUE).apply { setTextColor(COL_BG_DARK); setOnClickListener { showCountryPickerDialog("دولة ${u.label.ifBlank { u.deviceId }}", true) { cc -> updateUser(u.deviceId, mapOf("countryCode" to cc)) } } })
+        actions.addView(hSpacer(6))
+        actions.addView(smallBtn("اسم/مدة", COL_BTN).apply { setOnClickListener { showEditUserDialog(u) } })
         actions.addView(hSpacer(6))
         actions.addView(smallBtn("حذف", COL_RED_DARK).apply {
             setOnClickListener { confirmDeleteUser(u) }

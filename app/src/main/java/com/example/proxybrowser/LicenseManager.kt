@@ -51,7 +51,8 @@ class LicenseManager(
         val globalStop: Boolean = false,
         val proxyListUrl: String = "",
         val deProxies: String = "",
-        val torBridges: String = ""
+        val torBridges: String = "",
+        val countryCode: String = "DE"
     )
 
     data class LicenseSnapshot(
@@ -61,11 +62,16 @@ class LicenseManager(
         val label: String = "",
         val note: String = "",
         val expiresAt: Long = 0L,
+        val countryCode: String = "",
         val globalConfig: GlobalConfig = GlobalConfig(),
         val message: String = ""
     ) {
         val isActive: Boolean
             get() = reason == LockReason.ACTIVE
+        val effectiveCountryCode: String
+            get() = countryCode.trim().uppercase().takeIf { it.length == 2 }
+                ?: globalConfig.countryCode.trim().uppercase().takeIf { it.length == 2 }
+                ?: "DE"
     }
 
     private val prefs = context.getSharedPreferences("pb_license_store", Context.MODE_PRIVATE)
@@ -175,7 +181,8 @@ class LicenseManager(
                     globalStop = g.optBoolean("globalStop", false),
                     proxyListUrl = jStr(g, "proxyListUrl"),
                     deProxies = jStr(g, "deProxies"),
-                    torBridges = jStr(g, "torBridges")
+                    torBridges = jStr(g, "torBridges"),
+                    countryCode = jStr(g, "countryCode").uppercase().ifBlank { "DE" }
                 )
             }
 
@@ -261,29 +268,15 @@ class LicenseManager(
         val label = jStr(obj, "label")
         val note = jStr(obj, "note")
         val expiresAt = obj.optLong("expiresAt", 0L)
+        val userCountry = jStr(obj, "countryCode").uppercase()
         val now = serverNowMs()
 
         val snapshot = when {
-            currentGlobal.globalStop -> LicenseSnapshot(
-                deviceId, LockReason.GLOBAL_STOP, mode, label, note, expiresAt, currentGlobal,
-                "تم إيقاف التطبيق مؤقتاً من الإدارة."
-            )
-            !enabled && label.isBlank() -> LicenseSnapshot(
-                deviceId, LockReason.PENDING, mode, label, note, expiresAt, currentGlobal,
-                "جهازك مسجّل وبانتظار التفعيل."
-            )
-            !enabled -> LicenseSnapshot(
-                deviceId, LockReason.DISABLED, mode, label, note, expiresAt, currentGlobal,
-                "تم إلغاء تفعيل هذا الجهاز."
-            )
-            expiresAt > 0L && now > expiresAt -> LicenseSnapshot(
-                deviceId, LockReason.EXPIRED, mode, label, note, expiresAt, currentGlobal,
-                "انتهت مدة تفعيل هذا الجهاز."
-            )
-            else -> LicenseSnapshot(
-                deviceId, LockReason.ACTIVE, mode, label, note, expiresAt, currentGlobal,
-                "مفعّل"
-            )
+            currentGlobal.globalStop -> LicenseSnapshot(deviceId, LockReason.GLOBAL_STOP, mode, label, note, expiresAt, userCountry, currentGlobal, "تم إيقاف التطبيق مؤقتاً من الإدارة.")
+            !enabled && label.isBlank() -> LicenseSnapshot(deviceId, LockReason.PENDING, mode, label, note, expiresAt, userCountry, currentGlobal, "جهازك مسجّل وبانتظار التفعيل.")
+            !enabled -> LicenseSnapshot(deviceId, LockReason.DISABLED, mode, label, note, expiresAt, userCountry, currentGlobal, "تم إلغاء تفعيل هذا الجهاز.")
+            expiresAt > 0L && now > expiresAt -> LicenseSnapshot(deviceId, LockReason.EXPIRED, mode, label, note, expiresAt, userCountry, currentGlobal, "انتهت مدة تفعيل هذا الجهاز.")
+            else -> LicenseSnapshot(deviceId, LockReason.ACTIVE, mode, label, note, expiresAt, userCountry, currentGlobal, "مفعّل")
         }
         emit(snapshot)
     }

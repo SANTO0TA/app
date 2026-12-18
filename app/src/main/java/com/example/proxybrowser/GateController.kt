@@ -62,6 +62,7 @@ class GateController(
     @Volatile private var statusLine: String = "جارٍ التحقق من التفعيل..."
     @Volatile private var initialHomeLoaded: Boolean = false
     @Volatile private var userPausedProxy: Boolean = false
+    @Volatile private var userPausedProxy: Boolean = false
     @Volatile private var lastSnapshot: LicenseManager.LicenseSnapshot =
         LicenseManager.LicenseSnapshot("", LicenseManager.LockReason.CHECKING, message = "جارٍ التحقق...")
 
@@ -95,24 +96,21 @@ class GateController(
     }
 
     fun retry() {
+        userPausedProxy = false
         if (!lastSnapshot.isActive) {
-            gateState = GateState.LOCKED
-            statusLine = "جارٍ إعادة التحقق من التفعيل..."
-            renderOverlay()
-            licenseManager.forceCheck()
-            return
+            gateState = GateState.LOCKED; statusLine = "جارٍ إعادة التحقق من التفعيل..."; renderOverlay(); licenseManager.forceCheck(); return
         }
-        val engine = resolveTargetEngine(lastSnapshot.mode)
-        activateEngine(engine, lastSnapshot.globalConfig)
+        activateEngine(resolveTargetEngine(lastSnapshot.mode), lastSnapshot.globalConfig, lastSnapshot.effectiveCountryCode)
+    }
+    fun stopProxyByUser() {
+        userPausedProxy = true; lockWebViewAndProxy("تم إيقاف البروكسي بواسطتك."); gateState = GateState.LOCKED; renderOverlay(); onStatusChanged()
     }
 
     fun renderBadge(tvProxyBadge: TextView, proxyStatusDot: View) {
         val dot = proxyStatusDot.background as? GradientDrawable
         when {
             isTrafficAllowed -> {
-                val tag = if (lastEngine == ProxyGateController.Engine.TOR_DE) "Tor ألمانيا (3)" else "بروكسي ألمانيا (1)"
-                val ipTxt = lastExitInfo?.let { "${it.ip} [DE]" } ?: "DE"
-                tvProxyBadge.text = "$tag: $ipTxt"
+val cc = lastSnapshot.effectiveCountryCode; tvProxyBadge.text = "${if (lastEngine == ProxyGateController.Engine.TOR_DE) "Tor" else "بروكسي"} ($cc): ${lastExitInfo?.let { "${it.ip} [$cc]" } ?: cc}"
                 tvProxyBadge.setTextColor(COL_GREEN)
                 dot?.setColor(COL_GREEN)
             }
@@ -279,24 +277,11 @@ class GateController(
             return
         }
 
-        val targetEngine = resolveTargetEngine(snapshot.mode)
-        val fp = globalFingerprint(snapshot.globalConfig)
-        val needsStart = when {
-            !prevActive -> true
-            targetEngine != lastEngine -> true
-            fp != lastGlobalFingerprint -> true
-            gateState == GateState.LOCKED -> true
-            else -> false
-        }
-
-        if (needsStart && gateState != GateState.FAILED) {
-            activateEngine(targetEngine, snapshot.globalConfig)
-        } else if (needsStart && (targetEngine != lastEngine || fp != lastGlobalFingerprint || !prevActive)) {
-            activateEngine(targetEngine, snapshot.globalConfig)
-        } else {
-            renderOverlay()
-            onStatusChanged()
-        }
+        if (userPausedProxy) { renderOverlay(); onStatusChanged(); return }
+        val targetEngine = resolveTargetEngine(snapshot.mode); val targetCountry = snapshot.effectiveCountryCode
+        val fp = globalFingerprint(snapshot.globalConfig, targetCountry)
+        val needsStart = !prevActive || targetEngine != lastEngine || fp != lastGlobalFingerprint || gateState == GateState.LOCKED
+        if (needsStart) activateEngine(targetEngine, snapshot.globalConfig, targetCountry) else { renderOverlay(); onStatusChanged() }
     }
 
     private fun selectUserEngine(engine: ProxyGateController.Engine) {
@@ -305,26 +290,11 @@ class GateController(
         activateEngine(engine, lastSnapshot.globalConfig)
     }
 
-    private fun activateEngine(
-        engine: ProxyGateController.Engine,
-        globalCfg: LicenseManager.GlobalConfig
-    ) {
-        lastEngine = engine
-        lastGlobalFingerprint = globalFingerprint(globalCfg)
-        lastExitInfo = null
-        gateState = GateState.CONNECTING
-        statusLine = if (engine == ProxyGateController.Engine.TOR_DE) {
-            "جارٍ تشغيل Tor وإجبار الخروج من ألمانيا (وضع 3)..."
-        } else {
-            "جارٍ فحص بروكسيات ألمانيا (وضع 1)..."
-        }
-        renderOverlay()
-        onStatusChanged()
-
-        proxyGate.activate(
-            engine = engine,
-            globalCfg = globalCfg,
-            onStatus = { msg ->
+    private fun activateEngine(engine: ProxyGateController.Engine, globalCfg: LicenseManager.GlobalConfig, targetCountry: String) {
+        lastEngine = engine; lastGlobalFingerprint = globalFingerprint(globalCfg, targetCountry); lastExitInfo = null; gateState = GateState.CONNECTING
+        statusLine = "جارٍ الاتصال عبر ($targetCountry)..."
+        renderOverlay(); onStatusChanged()
+        proxyGate.activate(engine = engine, globalCfg = globalCfg, targetCountry = targetCountry, onStatus = { msg ->
                 safeUi {
                     if (!lastSnapshot.isActive || lastEngine != engine) return@safeUi
                     statusLine = msg
@@ -391,9 +361,7 @@ class GateController(
         }
     }
 
-    private fun globalFingerprint(cfg: LicenseManager.GlobalConfig): String {
-        return "${cfg.proxyListUrl.trim()}|${cfg.deProxies.trim()}|${cfg.torBridges.trim()}"
-    }
+private fun globalFingerprint(cfg: LicenseManager.GlobalConfig, targetCountry: String): String = "$targetCountry|${cfg.proxyListUrl.trim()}|${cfg.deProxies.trim()}|${cfg.torBridges.trim()}"
 
     private fun buildOverlay() {
         overlayView = FrameLayout(activity).apply {
