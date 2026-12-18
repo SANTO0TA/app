@@ -8,8 +8,12 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class TorManager(private val context: Context) {
+
+    private val procLock = Any()
+    private val runId = AtomicInteger(0)
 
     @Volatile
     private var process: Process? = null
@@ -28,7 +32,7 @@ class TorManager(private val context: Context) {
         }
 
     val isRunning: Boolean
-        get() = process?.let {
+        get() = synchronized(procLock) { process }?.let {
             try {
                 it.exitValue()
                 false
@@ -40,14 +44,15 @@ class TorManager(private val context: Context) {
     val isReady: Boolean
         get() = isRunning && bootstrapped.get()
 
-    @Synchronized
     fun start(
         bridges: String,
         countryCode: String = "DE",
         timeoutMs: Long = 90_000L,
         onProgress: (Int, String) -> Unit
     ): Result<Int> {
-        stop()
+        val myRun = runId.incrementAndGet()
+        stopProcessOnly()
+
         val ccUpper = countryCode.trim().uppercase(Locale.ROOT)
             .takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } } ?: "DE"
         val ccLower = ccUpper.lowercase(Locale.ROOT)
@@ -93,43 +98,66 @@ class TorManager(private val context: Context) {
         }
         torrc.writeText(sb.toString())
 
+        if (runId.get() != myRun) {
+            return Result.failure(IOException("تم إيقاف Tor."))
+        }
+
         return try {
             val pb = ProcessBuilder(torBin.absolutePath, "-f", torrc.absolutePath)
             pb.redirectErrorStream(true)
             pb.environment()["HOME"] = torDir.absolutePath
             pb.environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
             val proc = pb.start()
-            process = proc
-            bootstrapped.set(false)
+
+            synchronized(procLock) {
+                if (runId.get() != myRun) {
+                    killProcess(proc)
+                    return Result.failure(IOException("تم إيقاف Tor."))
+                }
+                process = proc
+                bootstrapped.set(false)
+            }
 
             val regex = Regex("Bootstrapped\\s+(\\d+)%")
             var lastLine = "Starting Tor..."
 
-            logThread = Thread {
+            val lt = Thread {
                 try {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                        while (true) {
+                        while (runId.get() == myRun) {
                             val line = reader.readLine() ?: break
                             lastLine = line
                             val m = regex.find(line)
                             if (m != null) {
                                 val pct = m.groupValues[1].toIntOrNull() ?: 0
-                                onProgress(pct, line)
-                                if (pct >= 100) {
-                                    bootstrapped.set(true)
+                                if (runId.get() == myRun) {
+                                    onProgress(pct, line)
+                                    if (pct >= 100) {
+                                        bootstrapped.set(true)
+                                    }
                                 }
                             }
                         }
                     }
                 } catch (_: Exception) {
                 }
-            }.apply {
-                isDaemon = true
-                start()
+            }.apply { isDaemon = true }
+
+            synchronized(procLock) {
+                if (runId.get() != myRun) {
+                    killProcess(proc)
+                    return Result.failure(IOException("تم إيقاف Tor."))
+                }
+                logThread = lt
+                lt.start()
             }
 
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
+                if (runId.get() != myRun) {
+                    stopProcessOnly()
+                    return Result.failure(IOException("تم إيقاف Tor."))
+                }
                 if (bootstrapped.get()) {
                     return Result.success(socksPort)
                 }
@@ -138,27 +166,44 @@ class TorManager(private val context: Context) {
                 }
                 Thread.sleep(300)
             }
-            stop()
+            if (runId.get() == myRun) {
+                stopProcessOnly()
+            }
             Result.failure(
                 IOException("انتهت مهلة تشغيل Tor (لو Tor محجوب على شبكتك أضف Bridges من ProxyAdmin).")
             )
         } catch (e: Exception) {
-            stop()
+            if (runId.get() == myRun) {
+                stopProcessOnly()
+            }
             Result.failure(e)
         }
     }
 
-    @Synchronized
     fun stop() {
+        runId.incrementAndGet()
+        stopProcessOnly()
+    }
+
+    private fun stopProcessOnly() {
         bootstrapped.set(false)
-        val p = process
-        process = null
+        val p: Process?
+        val t: Thread?
+        synchronized(procLock) {
+            p = process
+            process = null
+            t = logThread
+            logThread = null
+        }
+        killProcess(p)
+        t?.interrupt()
+    }
+
+    private fun killProcess(p: Process?) {
         try { p?.destroy() } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try { p?.destroyForcibly() } catch (_: Exception) {}
         }
-        logThread?.interrupt()
-        logThread = null
     }
 
     private fun extractAssetIfNeeded(assetPath: String, dest: File): File? {

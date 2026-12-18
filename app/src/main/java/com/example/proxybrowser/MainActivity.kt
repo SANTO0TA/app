@@ -343,7 +343,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadFacebookHome() {
         if (!gate.isTrafficAllowed) {
-            toast("الاتصال مقفول لحين التفعيل وتأكيد IP ألماني")
+            toast("التطبيق مقفول لحين تفعيل الـ ID من الأدمن")
             return
         }
         val url = if (storage.desktopMode) "https://www.facebook.com/" else getString(R.string.default_fb_url)
@@ -352,7 +352,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun navigateTo(raw: String) {
         if (!gate.isTrafficAllowed) {
-            toast("الاتصال مقفول لحين التفعيل وتأكيد IP ألماني")
+            toast("التطبيق مقفول لحين تفعيل الـ ID من الأدمن")
             return
         }
         val text = raw.trim()
@@ -480,13 +480,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyProxyInternal(config: LocalAuthProxy.UpstreamConfig, showToast: Boolean) {
-        if (showToast) toast("البروكسي مقفول إجبارياً على ألمانيا")
+        if (showToast) toast("تحديد البروكسي والدولة يتم من لوحة الأدمن فقط")
         gate.showStatusDialog()
     }
 
     private fun disableProxy() {
-        toast("لا يمكن إيقاف بروكسي ألمانيا (Kill-Switch مفعّل)")
-        gate.showStatusDialog()
+        gate.stopProxyByUser(showToast = true)
     }
 
     private fun quickCheckProxyIp() {

@@ -29,10 +29,10 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
- * Full-screen fail-closed license + admin-assigned country IP gate overlay.
+ * License gate + optional admin-assigned proxy controller.
  *
- * The user app exposes strictly Start / Stop proxy controls. Country selection
- * and mode enforcement are controlled exclusively from ProxyAdmin.
+ * - Admin ID approval is strictly required to use the app and assigns the proxy/country/mode.
+ * - The user can turn the proxy OFF at any time and keep browsing directly.
  */
 class GateController(
     private val activity: Activity,
@@ -48,6 +48,7 @@ class GateController(
 
     enum class GateState { LOCKED, CONNECTING, READY, FAILED }
 
+    private val gatePrefs = activity.getSharedPreferences("pb_gate_prefs", Context.MODE_PRIVATE)
     private val worker = Executors.newSingleThreadExecutor()
     private val proxyGate = ProxyGateController(activity, localProxy, uiExecutor)
     private lateinit var licenseManager: LicenseManager
@@ -58,8 +59,9 @@ class GateController(
     @Volatile private var lastGlobalFingerprint: String = ""
     @Volatile private var statusLine: String = "جارٍ التحقق من التفعيل..."
     @Volatile private var initialHomeLoaded: Boolean = false
-    @Volatile private var userPausedProxy: Boolean = false
+    @Volatile private var userPausedProxy: Boolean = gatePrefs.getBoolean(KEY_USER_PAUSED, false)
     @Volatile private var directReady: Boolean = false
+    @Volatile private var directTransitioning: Boolean = false
     @Volatile private var lastSnapshot: LicenseManager.LicenseSnapshot =
         LicenseManager.LicenseSnapshot("", LicenseManager.LockReason.CHECKING, message = "جارٍ التحقق...")
 
@@ -73,6 +75,7 @@ class GateController(
     private lateinit var etNote: EditText
     private lateinit var btnSendNote: Button
     private lateinit var btnPrimary: Button
+    private lateinit var btnSecondary: Button
 
     val isProxyConnected: Boolean
         get() = lastSnapshot.isActive && !userPausedProxy && gateState == GateState.READY && localProxy.isRunning
@@ -95,8 +98,6 @@ class GateController(
     }
 
     fun retry() {
-        userPausedProxy = false
-        directReady = false
         if (!lastSnapshot.isActive) {
             gateState = GateState.LOCKED
             statusLine = "جارٍ إعادة التحقق من التفعيل..."
@@ -104,17 +105,28 @@ class GateController(
             licenseManager.forceCheck()
             return
         }
+        userPausedProxy = false
+        directReady = false
+        directTransitioning = false
+        gatePrefs.edit().putBoolean(KEY_USER_PAUSED, false).apply()
         val engine = resolveTargetEngine(lastSnapshot.mode)
         activateEngine(engine, lastSnapshot.globalConfig, lastSnapshot.effectiveCountryCode)
     }
 
-    fun stopProxyByUser() {
+    fun stopProxyByUser(showToast: Boolean = true) {
         if (!lastSnapshot.isActive) {
             renderOverlay()
             return
         }
         userPausedProxy = true
+        gatePrefs.edit().putBoolean(KEY_USER_PAUSED, true).apply()
+        if (directReady || directTransitioning) {
+            renderOverlay()
+            onStatusChanged()
+            return
+        }
         directReady = false
+        directTransitioning = true
         lastExitInfo = null
         lastEngine = null
         lastGlobalFingerprint = ""
@@ -124,6 +136,7 @@ class GateController(
         onStatusChanged()
         proxyGate.stopAndUseDirect {
             safeUi {
+                directTransitioning = false
                 if (!userPausedProxy || !lastSnapshot.isActive) return@safeUi
                 directReady = true
                 statusLine = "اتصال مباشر (البروكسي متوقف)."
@@ -134,7 +147,9 @@ class GateController(
                     initialHomeLoaded = true
                     onReadyFirstTime()
                 }
-                toast("تم إيقاف البروكسي — أنت تتصفح باتصال مباشر")
+                if (showToast) {
+                    toast("تم إيقاف البروكسي — أنت تتصفح باتصال مباشر")
+                }
             }
         }
     }
@@ -143,15 +158,20 @@ class GateController(
         val dot = proxyStatusDot.background as? GradientDrawable
         val cc = lastSnapshot.effectiveCountryCode
         when {
-            isTrafficAllowed -> {
+            isProxyConnected -> {
                 val tag = if (lastEngine == ProxyGateController.Engine.TOR_DE) "Tor" else "بروكسي"
                 val ipTxt = lastExitInfo?.let { "${it.ip} [$cc]" } ?: cc
                 tvProxyBadge.text = "$tag ($cc): $ipTxt"
                 tvProxyBadge.setTextColor(COL_GREEN)
                 dot?.setColor(COL_GREEN)
             }
+            isDirectAllowed -> {
+                tvProxyBadge.text = "اتصال مباشر (البروكسي متوقف)"
+                tvProxyBadge.setTextColor(COL_AMBER)
+                dot?.setColor(COL_AMBER)
+            }
             userPausedProxy && lastSnapshot.isActive -> {
-                tvProxyBadge.text = "البروكسي متوقف"
+                tvProxyBadge.text = "جارٍ إيقاف البروكسي..."
                 tvProxyBadge.setTextColor(COL_AMBER)
                 dot?.setColor(COL_AMBER)
             }
@@ -160,8 +180,13 @@ class GateController(
                 tvProxyBadge.setTextColor(COL_AMBER)
                 dot?.setColor(COL_AMBER)
             }
+            !lastSnapshot.isActive -> {
+                tvProxyBadge.text = "مقفول (بانتظار التفعيل)"
+                tvProxyBadge.setTextColor(COL_RED)
+                dot?.setColor(COL_RED)
+            }
             else -> {
-                tvProxyBadge.text = "مقفول (Kill-Switch)"
+                tvProxyBadge.text = "فشل البروكسي ($cc)"
                 tvProxyBadge.setTextColor(COL_RED)
                 dot?.setColor(COL_RED)
             }
@@ -178,19 +203,24 @@ class GateController(
 
         val stateLabel = when {
             !snap.isActive -> "مقفول (${snap.reason})"
-            userPausedProxy -> "متوقف بواسطتك"
-            gateState == GateState.READY -> "متصل"
+            isDirectAllowed -> "اتصال مباشر (البروكسي متوقف بواسطتك)"
+            userPausedProxy -> "جارٍ التحويل للاتصال المباشر..."
+            gateState == GateState.READY -> "متصل بالبروكسي"
             gateState == GateState.CONNECTING -> "جارٍ الاتصال..."
-            gateState == GateState.FAILED -> "تعذّر الاتصال"
+            gateState == GateState.FAILED -> "تعذّر الاتصال بالبروكسي"
             else -> "مقفول"
         }
-        val exitLabel = lastExitInfo?.let { "${it.ip}  (${it.countryCode})  •  ${it.latencyMs}ms" } ?: "غير متصل"
+        val exitLabel = if (isDirectAllowed) {
+            "اتصال مباشر (IP جهازك)"
+        } else {
+            lastExitInfo?.let { "${it.ip}  (${it.countryCode})  •  ${it.latencyMs}ms" } ?: "غير متصل"
+        }
         val expLabel = if (snap.expiresAt > 0L) fmtTime(snap.expiresAt) else "دائم"
 
         val infoText = """
             معرّف الجهاز (ID): ${snap.deviceId}
             الحالة: $stateLabel
-            الدولة: $cc
+            الدولة المحددة من الأدمن: $cc
             IP الخروج: $exitLabel
             الانتهاء: $expLabel
         """.trimIndent()
@@ -206,11 +236,11 @@ class GateController(
             .setNegativeButton("إغلاق", null)
             .create()
 
-        if (isProxyConnected || gateState == GateState.CONNECTING || localProxy.isRunning) {
-            layout.addView(makeButton("إيقاف البروكسي", COL_RED, Color.WHITE).apply {
+        if (snap.isActive && (isProxyConnected || gateState == GateState.CONNECTING || gateState == GateState.FAILED || localProxy.isRunning)) {
+            layout.addView(makeButton("إيقاف البروكسي (تصفح مباشر)", COL_RED, Color.WHITE).apply {
                 setOnClickListener {
                     dialog.dismiss()
-                    stopProxyByUser()
+                    stopProxyByUser(showToast = true)
                 }
             })
             layout.addView(spacer(6))
@@ -218,7 +248,7 @@ class GateController(
 
         layout.addView(
             makeButton(
-                if (isProxyConnected) "إعادة الاتصال / تبديل السيرفر" else "تشغيل البروكسي",
+                if (isProxyConnected) "إعادة الاتصال / تبديل السيرفر" else "تشغيل البروكسي ($cc)",
                 if (isProxyConnected) COL_BTN else COL_GREEN,
                 if (isProxyConnected) COL_TEXT else COL_BG_DARK
             ).apply {
@@ -261,14 +291,15 @@ class GateController(
                 res.onSuccess { info ->
                     if (!info.countryCode.equals(expectedCc, ignoreCase = true)) {
                         lastExitInfo = null
-                        lockWebViewAndProxy("تحذير: الدولة الناتجة (${info.countryCode}) ليست $expectedCc! تم تفعيل Kill-Switch.")
+                        lockWebViewAndProxy("تحذير: الدولة الناتجة (${info.countryCode}) ليست $expectedCc! تم إيقاف الاتصال لحماية الـ IP.")
                         gateState = GateState.FAILED
                         renderOverlay()
                         onStatusChanged()
                         MaterialAlertDialogBuilder(activity)
-                            .setTitle("تم قطع الاتصال (Kill-Switch)")
-                            .setMessage("الدولة الناتجة: ${info.countryCode}\nالمطلوب: $expectedCc\nIP: ${info.ip}\nتم حظر المتصفح لأن الدولة غير مطابقة.")
+                            .setTitle("تم قطع البروكسي")
+                            .setMessage("الدولة الناتجة: ${info.countryCode}\nالمطلوب: $expectedCc\nIP: ${info.ip}\nتم حظر المتصفح مؤقتاً — يمكنك إعادة المحاولة أو التصفح مباشر.")
                             .setPositiveButton("إعادة المحاولة") { _, _ -> retry() }
+                            .setNeutralButton("تصفح مباشر") { _, _ -> stopProxyByUser(showToast = true) }
                             .setNegativeButton("إغلاق", null)
                             .show()
                         return@onSuccess
@@ -300,8 +331,8 @@ class GateController(
         tvDeviceId.text = snapshot.deviceId
 
         if (!snapshot.isActive) {
-            userPausedProxy = false
-        directReady = false
+            directReady = false
+            directTransitioning = false
             if (prevActive || gateState != GateState.LOCKED || localProxy.isRunning) {
                 lockWebViewAndProxy(snapshot.message)
             } else {
@@ -314,8 +345,12 @@ class GateController(
         }
 
         if (userPausedProxy) {
-            renderOverlay()
-            onStatusChanged()
+            if (!directReady && !directTransitioning) {
+                stopProxyByUser(showToast = false)
+            } else {
+                renderOverlay()
+                onStatusChanged()
+            }
             return
         }
 
@@ -369,7 +404,8 @@ class GateController(
                     statusLine = "متصل ($targetCountry): ${info.ip} [$targetCountry]"
                     renderOverlay()
                     onStatusChanged()
-                    if (!initialHomeLoaded) {
+                    val curUrl = try { webView.url } catch (_: Exception) { null }
+                    if (!initialHomeLoaded || curUrl.isNullOrBlank() || curUrl == "about:blank") {
                         initialHomeLoaded = true
                         onReadyFirstTime()
                     }
@@ -391,6 +427,7 @@ class GateController(
     private fun lockWebViewAndProxy(reasonMsg: String) {
         onBeforeLock()
         directReady = false
+        directTransitioning = false
         initialHomeLoaded = false
         lastExitInfo = null
         lastEngine = null
@@ -531,11 +568,22 @@ class GateController(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
             ).apply { topMargin = dp(14) }
             setOnClickListener {
-                if (lastSnapshot.isActive && gateState == GateState.CONNECTING) {
-                    stopProxyByUser()
+                if (lastSnapshot.isActive && !userPausedProxy && gateState == GateState.CONNECTING) {
+                    stopProxyByUser(showToast = true)
                 } else {
                     retry()
                 }
+            }
+        }
+
+        btnSecondary = makeButton("تصفح مباشر (بدون بروكسي)", COL_BTN, COL_AMBER).apply {
+            visibility = View.GONE
+            background = rounded(COL_BTN, 10, COL_AMBER)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                stopProxyByUser(showToast = true)
             }
         }
 
@@ -545,6 +593,7 @@ class GateController(
         card.addView(progressBar)
         card.addView(noteBox)
         card.addView(btnPrimary)
+        card.addView(btnSecondary)
 
         center.addView(card)
         scroll.addView(center)
@@ -590,19 +639,30 @@ class GateController(
                     }
                 )
                 tvMessage.text = snap.message.ifBlank { statusLine }
+                btnPrimary.visibility = View.VISIBLE
                 btnPrimary.text = "تحقق الآن"
                 btnPrimary.background = rounded(COL_BTN, 10)
                 btnPrimary.setTextColor(COL_TEXT)
+                btnSecondary.visibility = View.GONE
             }
             userPausedProxy -> {
-                progressBar.visibility = View.GONE
+                progressBar.visibility = if (directTransitioning) View.VISIBLE else View.GONE
                 noteBox.visibility = View.GONE
-                tvTitle.text = "البروكسي متوقف"
-                tvTitle.setTextColor(COL_AMBER)
-                tvMessage.text = "اضغط «تشغيل البروكسي» للاتصال عبر ($cc)."
-                btnPrimary.text = "تشغيل البروكسي"
-                btnPrimary.background = rounded(COL_GREEN, 10)
-                btnPrimary.setTextColor(COL_BG_DARK)
+                if (directTransitioning) {
+                    tvTitle.text = "جارٍ التحويل للاتصال المباشر..."
+                    tvTitle.setTextColor(COL_AMBER)
+                    tvMessage.text = statusLine
+                    btnPrimary.visibility = View.GONE
+                } else {
+                    tvTitle.text = "البروكسي متوقف"
+                    tvTitle.setTextColor(COL_AMBER)
+                    tvMessage.text = "اضغط «تشغيل البروكسي» للاتصال عبر ($cc)."
+                    btnPrimary.visibility = View.VISIBLE
+                    btnPrimary.text = "تشغيل البروكسي"
+                    btnPrimary.background = rounded(COL_GREEN, 10)
+                    btnPrimary.setTextColor(COL_BG_DARK)
+                }
+                btnSecondary.visibility = View.GONE
             }
             gateState == GateState.CONNECTING -> {
                 progressBar.visibility = View.VISIBLE
@@ -610,9 +670,11 @@ class GateController(
                 tvTitle.text = "جارٍ الاتصال ($cc)..."
                 tvTitle.setTextColor(COL_BLUE)
                 tvMessage.text = statusLine
-                btnPrimary.text = "إيقاف البروكسي"
+                btnPrimary.visibility = View.VISIBLE
+                btnPrimary.text = "إيقاف البروكسي (تصفح مباشر)"
                 btnPrimary.background = rounded(COL_RED, 10)
                 btnPrimary.setTextColor(Color.WHITE)
+                btnSecondary.visibility = View.GONE
             }
             else -> {
                 progressBar.visibility = View.GONE
@@ -620,9 +682,14 @@ class GateController(
                 tvTitle.text = "تعذّر الاتصال ($cc)"
                 tvTitle.setTextColor(COL_RED)
                 tvMessage.text = statusLine
-                btnPrimary.text = "تشغيل البروكسي / إعادة المحاولة"
+                btnPrimary.visibility = View.VISIBLE
+                btnPrimary.text = "إعادة المحاولة عبر ($cc)"
                 btnPrimary.background = rounded(COL_GREEN, 10)
                 btnPrimary.setTextColor(COL_BG_DARK)
+                btnSecondary.visibility = View.VISIBLE
+                btnSecondary.text = "تصفح مباشر (بدون بروكسي)"
+                btnSecondary.background = rounded(COL_BTN, 10, COL_AMBER)
+                btnSecondary.setTextColor(COL_AMBER)
             }
         }
     }
@@ -683,6 +750,7 @@ class GateController(
     }
 
     companion object {
+        private const val KEY_USER_PAUSED = "user_paused_proxy"
         private val COL_BG_DARK = Color.parseColor("#052E16")
         private val COL_CARD = Color.parseColor("#111B2E")
         private val COL_INPUT = Color.parseColor("#0D1526")
