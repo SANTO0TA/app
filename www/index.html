@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Prefix Lab Pro</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --card-border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #3b82f6;
+      --accent-hover: #2563eb; --success: #10b981; --danger: #ef4444; --warning: #f59e0b;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; padding: 0 0 76px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif; background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 20; background: rgba(15,23,42,0.95); backdrop-filter: blur(8px); border-bottom: 1px solid var(--card-border); padding: 14px 16px; display: flex; justify-content: space-between; align-items: center; }
+    .brand { font-size: 18px; font-weight: 800; } .brand span { color: var(--accent); }
+    .badge { background: #1d4ed8; color: #fff; padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .container { padding: 14px; max-width: 680px; margin: 0 auto; }
+    .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+    .card-title { font-size: 14px; font-weight: 700; margin: 0 0 10px; color: #e2e8f0; }
+    .file-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px; border: 1.5px dashed var(--accent); border-radius: 12px; background: rgba(59,130,246,0.08); color: #93c5fd; font-weight: 700; font-size: 14px; cursor: pointer; }
+    .file-meta { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+    input[type="file"] { display: none; }
+    .row { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; } .row > * { flex: 1; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input[type="number"], textarea, select { width: 100%; background: #0b1220; border: 1px solid var(--card-border); color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 14px; outline: none; }
+    textarea { min-height: 92px; font-family: monospace; direction: ltr; text-align: left; }
+    .btn { width: 100%; padding: 12px; border: none; border-radius: 10px; font-size: 14px; font-weight: 700; color: #fff; cursor: pointer; display: inline-flex; justify-content: center; align-items: center; gap: 6px; }
+    .btn-primary { background: var(--accent); } .btn-success { background: var(--success); } .btn-danger { background: var(--danger); }
+    .btn-outline { background: transparent; border: 1px solid var(--card-border); color: var(--text); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+    th, td { padding: 9px 6px; border-bottom: 1px solid rgba(51,65,85,0.7); text-align: center; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    td.pfx { font-family: monospace; font-weight: 700; color: #93c5fd; direction: ltr; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 8px 0 12px; color: #e2e8f0; }
+    .tab-page { display: none; } .tab-page.active { display: block; }
+    .bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1220; border-top: 1px solid var(--card-border); display: grid; grid-template-columns: repeat(4, 1fr); height: 62px; z-index: 30; }
+    .nav-btn { background: none; border: none; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; cursor: pointer; }
+    .nav-btn.active { color: var(--accent); } .nav-icon { font-size: 18px; }
+    .toast { position: fixed; bottom: 74px; left: 50%; transform: translateX(-50%); background: #0f172a; border: 1px solid var(--accent); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; display: none; z-index: 50; max-width: 90%; text-align: center; }
+    .empty-msg { text-align: center; color: var(--muted); padding: 20px 10px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">Prefix <span>Lab</span> Pro</div>
+    <div class="badge" id="countBadge">0 رقم</div>
+  </header>
+  <div class="container">
+    <div class="card">
+      <label class="file-btn" for="mainFileInput"><span>📂</span><span id="mainFileLabel">اختار الملف الأساسي (TXT)</span></label>
+      <input type="file" id="mainFileInput" accept=".txt,.csv,text/plain" />
+      <div class="file-meta"><span id="fileNameMeta">لم يتم تحميل ملف</span><span id="dupMeta"></span></div>
+    </div>
+    <div id="tab-stats" class="tab-page active">
+      <div class="card">
+        <h3 class="card-title">📊 إحصائيات البريفكسات</h3>
+        <div class="row">
+          <div><label>طول البريفكس</label><input type="number" id="statLen" value="5" min="2" max="12" /></div>
+          <div><label>أعلى عدد عرض</label><input type="number" id="statTop" value="30" min="5" max="500" /></div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" onclick="renderStats()">تحديث الجدول</button>
+          <button class="btn btn-outline" onclick="exportStats()">حفظ التقرير TXT</button>
+        </div>
+      </div>
+      <div class="card"><div id="statsContainer"><div class="empty-msg">حمّل الملف الأساسي عشان تظهر الإحصائيات</div></div></div>
+    </div>
+    <div id="tab-extract" class="tab-page">
+      <div class="card">
+        <h3 class="card-title">🔍 استخراج أو استبعاد بريفكسات</h3>
+        <label>اكتب البريفكسات (افصل بينهم بفاصلة أو مسافة أو سطر جديد):</label>
+        <textarea id="prefixInput" placeholder="44752&#10;44771&#10;447412"></textarea>
+        <div class="check-row"><input type="checkbox" id="saveRestCheck" checked /><label for="saveRestCheck" style="margin:0;color:#e2e8f0;">احفظ الباقي في ملف منفصل عند الاستخراج</label></div>
+        <div class="row">
+          <button class="btn btn-success" onclick="extractPrefixes()">استخراج</button>
+          <button class="btn btn-danger" onclick="excludePrefixes()">استبعاد (حذف)</button>
+        </div>
+      </div>
+    </div>
+    <div id="tab-diff" class="tab-page">
+      <div class="card">
+        <h3 class="card-title">✂️ طرح ملف تاني من الأساسي</h3>
+        <p style="font-size:13px;color:var(--muted);margin-top:0;line-height:1.5;">اختار ملف مستهلك أو مسحوب قبل كده عشان يشيل كل الأرقام المشتركة من الملف الأساسي وينزل لك الصافي.</p>
+        <label class="file-btn" for="diffFileInput" style="border-color:var(--warning);color:#fcd34d;background:rgba(245,158,11,0.08);"><span>📂</span><span>اختيار الملف التاني وحذف المشترك</span></label>
+        <input type="file" id="diffFileInput" accept=".txt,.csv,text/plain" />
+        <div id="diffResult" style="margin-top:12px;font-size:13px;color:var(--success);text-align:center;"></div>
+      </div>
+    </div>
+    <div id="tab-split" class="tab-page">
+      <div class="card">
+        <h3 class="card-title">📦 تقسيم لأجزاء متساوية بالعدد</h3>
+        <label>عدد الأرقام في كل ملف:</label>
+        <input type="number" id="chunkSize" value="1000" min="10" max="500000" style="margin-bottom:10px;" />
+        <button class="btn btn-primary" onclick="splitByChunk()">تقسيم وتحميل الملفات</button>
+      </div>
+    </div>
+  </div>
+  <nav class="bottom-nav">
+    <button class="nav-btn active" onclick="switchTab('stats', this)"><span class="nav-icon">📊</span><span>إحصائيات</span></button>
+    <button class="nav-btn" onclick="switchTab('extract', this)"><span class="nav-icon">🔍</span><span>استخراج</span></button>
+    <button class="nav-btn" onclick="switchTab('diff', this)"><span class="nav-icon">✂️</span><span>طرح ملف</span></button>
+    <button class="nav-btn" onclick="switchTab('split', this)"><span class="nav-icon">📦</span><span>تقسيم</span></button>
+  </nav>
+  <div class="toast" id="toast"></div>
+  <script>
+    let mainNums = [];
+    function showToast(msg){const el=document.getElementById("toast");el.textContent=msg;el.style.display="block";clearTimeout(window._t);window._t=setTimeout(()=>el.style.display="none",2800);}
+    function cleanNum(s){return (s||"").replace(/\D+/g,"");}
+    function parseUniqueLines(text){const seen=new Set(),out=[];let raw=0;for(const l of text.split(/\r?\n/)){const n=cleanNum(l);if(!n)continue;raw++;if(!seen.has(n)){seen.add(n);out.push(n);}}return{unique:out,dups:raw-out.length};}
+    function downloadTxt(filename,lines){const b=new Blob([lines.join("\n")+(lines.length?"\n":"")],{type:"text/plain;charset=utf-8"});const u=URL.createObjectURL(b);const a=document.createElement("a");a.href=u;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);}
+    function switchTab(name,btn){document.querySelectorAll(".tab-page").forEach(p=>p.classList.remove("active"));document.querySelectorAll(".nav-btn").forEach(b=>b.classList.remove("active"));document.getElementById("tab-"+name).classList.add("active");btn.classList.add("active");}
+    function ensureLoaded(){if(!mainNums.length){showToast("اختار الملف الأساسي الأول!");return false;}return true;}
+    document.getElementById("mainFileInput").addEventListener("change",(e)=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const res=parseUniqueLines(String(r.result||""));mainNums=res.unique;document.getElementById("countBadge").textContent=mainNums.length.toLocaleString()+" رقم";document.getElementById("fileNameMeta").textContent="الملف: "+f.name;document.getElementById("dupMeta").textContent=res.dups>0?("حذف "+res.dups.toLocaleString()+" مكرر"):"بدون تكرار";document.getElementById("mainFileLabel").textContent="تغيير الملف الأساسي";renderStats();showToast("تم تحميل "+mainNums.length.toLocaleString()+" رقم فريد");};r.readAsText(f);});
+    function renderStats(){if(!ensureLoaded())return;const k=Math.max(1,parseInt(document.getElementById("statLen").value)||5);const topN=Math.max(1,parseInt(document.getElementById("statTop").value)||30);const c=new Map();for(const n of mainNums){if(n.length>=k){const p=n.slice(0,k);c.set(p,(c.get(p)||0)+1);}}const s=Array.from(c.entries()).sort((a,b)=>b[1]-a[1]).slice(0,topN);let h="<table><thead><tr><th>البريفكس</th><th>العدد</th><th>النسبة</th><th>سحب</th></tr></thead><tbody>";for(const[p,cnt]of s){h+=`<tr><td class="pfx">${p}</td><td>${cnt.toLocaleString()}</td><td>${((cnt/mainNums.length)*100).toFixed(1)}%</td><td><button class="btn btn-primary" style="padding:5px 8px;font-size:11px;width:auto;" onclick="quickExtract('${p}')">تحميل</button></td></tr>`;}h+="</tbody></table>";document.getElementById("statsContainer").innerHTML=h;}
+    function quickExtract(p){if(!ensureLoaded())return;const m=mainNums.filter(n=>n.startsWith(p));downloadTxt(`extract_${p}_${m.length}.txt`,m);showToast(`تم تنزيل ${p} (${m.length.toLocaleString()} رقم)`);}
+    function exportStats(){if(!ensureLoaded())return;const k=Math.max(1,parseInt(document.getElementById("statLen").value)||5);const c=new Map();for(const n of mainNums){if(n.length>=k){const p=n.slice(0,k);c.set(p,(c.get(p)||0)+1);}}const l=Array.from(c.entries()).sort((a,b)=>b[1]-a[1]).map(([p,x])=>`${p}: ${x}`);downloadTxt(`stats_${k}d.txt`,l);showToast("تم حفظ التقرير");}
+    function getPrefixesInput(){return document.getElementById("prefixInput").value.replace(/[\n\r\s]+/g,",").split(",").map(cleanNum).filter(Boolean);}
+    function extractPrefixes(){if(!ensureLoaded())return;const pfxs=getPrefixesInput();if(!pfxs.length){showToast("اكتب بريفكس واحد على الأقل");return;}const m=[],r=[];for(const n of mainNums){if(pfxs.some(p=>n.startsWith(p)))m.push(n);else r.push(n);}const tag=pfxs.slice(0,3).join("_");if(m.length)downloadTxt(`extract_${tag}_${m.length}.txt`,m);if(document.getElementById("saveRestCheck").checked&&r.length)setTimeout(()=>downloadTxt(`rest_without_${tag}_${r.length}.txt`,r),400);showToast(`مطابق: ${m.length.toLocaleString()} | باقي: ${r.length.toLocaleString()}`);}
+    function excludePrefixes(){if(!ensureLoaded())return;const pfxs=getPrefixesInput();if(!pfxs.length){showToast("اكتب بريفكس واحد على الأقل");return;}const k=mainNums.filter(n=>!pfxs.some(p=>n.startsWith(p)));downloadTxt(`clean_no_${pfxs.slice(0,3).join("_")}_${k.length}.txt`,k);showToast(`تم حذف ${(mainNums.length-k.length).toLocaleString()} | الصافي: ${k.length.toLocaleString()}`);}
+    document.getElementById("diffFileInput").addEventListener("change",(e)=>{if(!ensureLoaded()){e.target.value="";return;}const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const o=new Set(parseUniqueLines(String(r.result||"")).unique);const k=mainNums.filter(n=>!o.has(n));downloadTxt(`diff_clean_${k.length}.txt`,k);document.getElementById("diffResult").textContent=`تم حذف ${(mainNums.length-k.length).toLocaleString()} رقم مشترك — الصافي: ${k.length.toLocaleString()} رقم.`;showToast(`الصافي: ${k.length.toLocaleString()} رقم`);e.target.value="";};r.readAsText(f);});
+    function splitByChunk(){if(!ensureLoaded())return;const sz=Math.max(10,parseInt(document.getElementById("chunkSize").value)||1000);let idx=0;for(let i=0;i<mainNums.length;i+=sz){const pt=mainNums.slice(i,i+sz);idx++;const pn=idx;setTimeout(()=>downloadTxt(`part_${pn}_${pt.length}.txt`,pt),(idx-1)*350);}showToast(`جاري تنزيل ${idx} ملف`);}
+  </script>
+</body>
+</html>

@@ -1,75 +1,48 @@
-name: Build ProxyBrowser & ProxyAdmin APKs
+name: Build Android APK
 
 on:
-  push:
-    branches:
-      - main
-      - master
-  pull_request:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          node-version: '20'
 
-      - name: Install SDK 34 & Build Tools 34.0.0
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          else
-            SDKMANAGER="$(ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
-          fi
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-
-      - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
-          gradle-version: "8.7"
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Restore Fixed Debug Keystore (if configured)
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Initialize Capacitor and build Android project
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            mkdir -p ~/.android
-            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > ~/.android/debug.keystore
-            echo "Fixed debug.keystore restored."
-          else
-            echo "WARNING: DEBUG_KEYSTORE_BASE64 not set; using ephemeral debug keystore."
-          fi
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "Prefix Lab Pro" "com.prefixlab.app" --web-dir www
+          npx cap add android
+          npx cap sync android
 
-      - name: Build Debug APKs
-        env:
-          FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
-          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
-        run: gradle :app:assembleDebug :admin:assembleDebug --stacktrace --no-daemon
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
-      - name: Upload ProxyBrowser APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ProxyBrowser-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload ProxyAdmin APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: ProxyAdmin-debug-apk
-          path: admin/build/outputs/apk/debug/admin-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+          name: Prefix-Lab-Pro-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
